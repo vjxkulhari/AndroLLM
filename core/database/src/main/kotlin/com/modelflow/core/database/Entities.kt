@@ -69,7 +69,8 @@ data class ModelEntity(
     val isDefault: Boolean,
     val averageLatencyMs: Long?,
     val usageCount: Int,
-    val isAvailable: Boolean
+    val isAvailable: Boolean,
+    val autoDisableLocked: Boolean = false
 )
 
 @Entity(tableName = "conversations")

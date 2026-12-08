@@ -14,21 +14,27 @@ import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.model.ChatConversation
 import com.modelflow.core.model.ChatMessage
 import com.modelflow.core.model.ConnectionStatus
+import com.modelflow.core.model.GroupedChatModel
 import com.modelflow.core.model.MessageMetadata
 import com.modelflow.core.model.MessageRole
 import com.modelflow.core.model.ModelCapability
+import com.modelflow.core.model.ModelGrouping
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderInfo
 import com.modelflow.core.model.ProviderType
 import com.modelflow.core.model.RequestLog
 import com.modelflow.core.model.RequestStatus
 import com.modelflow.core.model.RoutingMode
+import com.modelflow.core.model.SearchProviderType
+import com.modelflow.core.model.WebSearchResponse
 import com.modelflow.core.network.ChatCompletionRequest
 import com.modelflow.core.network.ProviderAdapterRegistry
 import com.modelflow.core.network.StreamEvent
+import com.modelflow.core.network.WebSearchClient
 import com.modelflow.core.routing.ModelRouter
 import com.modelflow.core.routing.ProviderCooldownTracker
 import com.modelflow.core.security.ApiKeyVault
+import com.modelflow.core.security.SettingsDataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,7 +64,8 @@ data class PlaygroundConfig(
     val topP: Float = 1.0f,
     val useCustomMaxTokens: Boolean = false,
     val maxTokens: Int = 1024,
-    val webSearchEnabled: Boolean = false
+    val webSearchEnabled: Boolean = false,
+    val searchEngineId: String = "auto"
 )
 
 data class HomePlaygroundUiState(
@@ -66,6 +73,7 @@ data class HomePlaygroundUiState(
     val conversations: List<ChatConversation> = emptyList(),
     val messages: List<ChatMessage> = emptyList(),
     val availableModels: List<ModelInfo> = emptyList(),
+    val groupedModels: List<GroupedChatModel> = emptyList(),
     val config: PlaygroundConfig = PlaygroundConfig(),
     val isStreaming: Boolean = false,
     val streamingContent: String = "",
@@ -85,7 +93,9 @@ class HomeViewModel @Inject constructor(
     private val modelRouter: ModelRouter,
     private val cooldownTracker: ProviderCooldownTracker,
     private val analyticsRepository: AnalyticsRepository,
-    private val costCalculator: CostCalculator
+    private val costCalculator: CostCalculator,
+    private val webSearchClient: WebSearchClient,
+    private val settingsDataStore: SettingsDataStore
 ) : ViewModel() {
 
     private val activeConversationId = MutableStateFlow<String?>(null)
@@ -192,6 +202,7 @@ class HomeViewModel @Inject constructor(
             },
             messages = merged,
             availableModels = models,
+            groupedModels = ModelGrouping.groupUniqueModels(models),
             config = cfg,
             isStreaming = streaming,
             streamingContent = streamText,
@@ -316,24 +327,31 @@ class HomeViewModel @Inject constructor(
                 )
             )
 
-            val cred = credentialDao.getPreferredActiveCredential(decision.selectedProvider.id)
-            val apiKey = cred?.let { keyVault.getKey(it.id) }
-            if (cred == null || apiKey == null) {
-                errorBannerState.value = "Missing API key for ${decision.selectedProvider.displayName}."
-                return@launch
+            val candidates = if (decision.mode != RoutingMode.MANUAL) {
+                listOf(decision.selectedModel to decision.selectedProvider) + decision.fallbackCandidates
+            } else {
+                ModelGrouping.sameModelCandidates(
+                    selected = decision.selectedModel,
+                    allModels = models,
+                    providersById = providers.associateBy { it.id },
+                    isInCooldown = { cooldownTracker.isInCooldown(it) }
+                ).ifEmpty { listOf(decision.selectedModel to decision.selectedProvider) }
             }
 
             isStreamingState.value = true
             streamingContentState.value = ""
-            val requestStart = System.currentTimeMillis()
+            var requestStart = System.currentTimeMillis()
             var firstTokenTime: Long? = null
             val buffer = StringBuilder()
-            val requestId = UUID.randomUUID().toString()
+            var requestId = UUID.randomUUID().toString()
             val assistantMsgId = UUID.randomUUID().toString()
             var messageSaved = false
+            var activeModel = decision.selectedModel
+            var activeProvider = decision.selectedProvider
+            var activeReason = decision.reason
 
             try {
-                val history = chatDao.getMessages(convId).map {
+                val rawHistory = chatDao.getMessages(convId).map {
                     ChatMessage(
                         id = it.id,
                         conversationId = it.conversationId,
@@ -342,101 +360,196 @@ class HomeViewModel @Inject constructor(
                         timestamp = it.timestamp
                     )
                 }
-                val adapter = adapterRegistry.adapterFor(decision.selectedProvider.type)
-                adapter.streamChat(
-                    ChatCompletionRequest(
-                        providerType = decision.selectedProvider.type,
-                        providerId = decision.selectedProvider.id,
-                        baseUrl = cred.customBaseUrl ?: decision.selectedProvider.baseUrl,
-                        apiKey = apiKey,
-                        modelId = decision.selectedModel.id,
-                        messages = history,
-                        systemPrompt = cfg.systemPrompt.takeIf { it.isNotBlank() },
-                        temperature = if (cfg.useCustomTemperature) cfg.temperature else null,
-                        topP = if (cfg.useCustomTopP) cfg.topP else null,
-                        maxOutputTokens = if (cfg.useCustomMaxTokens) cfg.maxTokens else null
-                    )
-                ).collect { event ->
-                    when (event) {
-                        is StreamEvent.Delta -> {
-                            if (firstTokenTime == null) firstTokenTime = System.currentTimeMillis()
-                            buffer.append(event.text)
-                            streamingContentState.value = buffer.toString()
+
+                val history = if (cfg.webSearchEnabled) {
+                    val searchSettings = settingsDataStore.settingsFlow.first()
+                    val enabledEngines = buildList {
+                        if (searchSettings.parallelSearchEnabled) add(SearchProviderType.PARALLEL)
+                        if (searchSettings.keenableSearchEnabled) add(SearchProviderType.KEENABLE)
+                    }
+                    val enginesToTry = when (cfg.searchEngineId) {
+                        SearchProviderType.PARALLEL.id -> enabledEngines.filter { it == SearchProviderType.PARALLEL }
+                        SearchProviderType.KEENABLE.id -> enabledEngines.filter { it == SearchProviderType.KEENABLE }
+                        else -> enabledEngines
+                    }
+                    var searchResp: WebSearchResponse? = null
+                    for (engine in enginesToTry) {
+                        val res = webSearchClient.search(engine, trimmed)
+                        val found = res.getOrNull()
+                        if (found != null && found.results.isNotEmpty()) {
+                            searchResp = found
+                            break
                         }
-                        is StreamEvent.Completed -> {
-                            val end = System.currentTimeMillis()
-                            val duration = end - requestStart
-                            val ttft = firstTokenTime?.let { it - requestStart }
-                            val cost = costCalculator.estimateCostUsd(decision.selectedModel, event.inputTokens, event.outputTokens)
-                            cooldownTracker.recordSuccess(decision.selectedProvider.id)
-                            messageSaved = true
-                            chatDao.upsertMessage(
-                                MessageEntity(
-                                    id = assistantMsgId,
-                                    conversationId = convId,
-                                    role = MessageRole.ASSISTANT.name,
-                                    content = buffer.toString(),
-                                    timestamp = end,
-                                    modelId = decision.selectedModel.id,
-                                    modelName = decision.selectedModel.displayName,
-                                    providerId = decision.selectedProvider.id,
-                                    providerName = decision.selectedProvider.displayName,
-                                    inputTokens = event.inputTokens,
-                                    outputTokens = event.outputTokens,
-                                    totalTokens = event.totalTokens,
-                                    cachedTokens = event.cachedTokens,
-                                    reasoningTokens = event.reasoningTokens,
-                                    isTokenUsageEstimated = event.isTokenUsageEstimated,
-                                    responseTimeMs = duration,
-                                    timeToFirstTokenMs = ttft,
-                                    tokensPerSecond = null,
-                                    estimatedCostUsd = cost,
-                                    routingMode = decision.mode.name,
-                                    routingReason = decision.reason,
-                                    isError = false,
-                                    errorMessage = null
-                                )
-                            )
-                            val existingConv = chatDao.getConversation(convId)
-                            chatDao.upsertConversation(
-                                ConversationEntity(
-                                    id = convId,
-                                    title = existingConv?.title ?: trimmed.take(48),
-                                    createdAt = existingConv?.createdAt ?: now,
-                                    updatedAt = end,
-                                    lastMessagePreview = buffer.toString().take(80),
-                                    selectedModelId = decision.selectedModel.id,
-                                    selectedProviderId = decision.selectedProvider.id,
-                                    routingMode = decision.mode.name,
-                                    messageCount = history.size + 1
-                                )
-                            )
-                            analyticsRepository.recordRequest(
-                                RequestLog(
-                                    requestId = requestId,
-                                    conversationId = convId,
-                                    messageId = assistantMsgId,
-                                    providerId = decision.selectedProvider.id,
-                                    modelId = decision.selectedModel.id,
-                                    apiKeyAlias = cred.alias,
-                                    requestTimestamp = requestStart,
-                                    completionTimestamp = end,
-                                    inputTokens = event.inputTokens,
-                                    outputTokens = event.outputTokens,
-                                    totalTokens = event.totalTokens,
-                                    timeToFirstTokenMs = ttft,
-                                    totalDurationMs = duration,
-                                    estimatedCostUsd = cost,
-                                    status = RequestStatus.SUCCESS,
-                                    routingMode = decision.mode,
-                                    routingReason = decision.reason
-                                )
-                            )
+                    }
+                    if (searchResp != null) {
+                        val grounded = webSearchClient.buildGroundedPrompt(trimmed, searchResp)
+                        rawHistory.map { msg ->
+                            if (msg.id == userMsgId) msg.copy(content = grounded) else msg
                         }
-                        is StreamEvent.Error -> {
-                            cooldownTracker.recordFailure(decision.selectedProvider.id)
-                            errorBannerState.value = event.message
+                    } else {
+                        rawHistory
+                    }
+                } else {
+                    rawHistory
+                }
+
+                var lastErrorMessage: String? = null
+                for ((attemptIdx, candidate) in candidates.withIndex()) {
+                    val (candidateModel, candidateProvider) = candidate
+                    val cred = credentialDao.getPreferredActiveCredential(candidateProvider.id)
+                    val apiKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
+                    if (candidateProvider.type.requiresApiKey && (cred == null || apiKey.isBlank())) {
+                        lastErrorMessage = "Missing API key for ${candidateProvider.displayName}."
+                        continue
+                    }
+
+                    activeModel = candidateModel
+                    activeProvider = candidateProvider
+                    activeReason = when {
+                        attemptIdx == 0 -> decision.reason
+                        decision.mode == RoutingMode.MANUAL ->
+                            "${candidateModel.displayName} shifted to ${candidateProvider.displayName} (provider failover)."
+                        else ->
+                            "Auto shifted from ${decision.selectedModel.displayName} to ${candidateModel.displayName}."
+                    }
+
+                    buffer.clear()
+                    streamingContentState.value = ""
+                    firstTokenTime = null
+                    requestStart = System.currentTimeMillis()
+                    requestId = UUID.randomUUID().toString()
+
+                    var attemptSuccess = false
+                    var attemptFailed = false
+                    var completedEvent: StreamEvent.Completed? = null
+
+                    val adapter = adapterRegistry.adapterFor(candidateProvider.type)
+                    adapter.streamChat(
+                        ChatCompletionRequest(
+                            providerType = candidateProvider.type,
+                            providerId = candidateProvider.id,
+                            baseUrl = cred?.customBaseUrl ?: candidateProvider.baseUrl,
+                            apiKey = apiKey,
+                            modelId = candidateModel.id,
+                            messages = history,
+                            systemPrompt = cfg.systemPrompt.takeIf { it.isNotBlank() },
+                            temperature = if (cfg.useCustomTemperature) cfg.temperature else null,
+                            topP = if (cfg.useCustomTopP) cfg.topP else null,
+                            maxOutputTokens = if (cfg.useCustomMaxTokens) cfg.maxTokens else null
+                        )
+                    ).collect { event ->
+                        when (event) {
+                            is StreamEvent.Delta -> {
+                                if (firstTokenTime == null) firstTokenTime = System.currentTimeMillis()
+                                buffer.append(event.text)
+                                streamingContentState.value = buffer.toString()
+                            }
+                            is StreamEvent.Completed -> {
+                                if (buffer.toString().isNotBlank()) {
+                                    attemptSuccess = true
+                                    completedEvent = event
+                                } else {
+                                    attemptFailed = true
+                                    lastErrorMessage = "No reply received from ${candidateModel.displayName}."
+                                    cooldownTracker.recordFailure(candidateProvider.id)
+                                    modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                }
+                            }
+                            is StreamEvent.Error -> {
+                                attemptFailed = true
+                                lastErrorMessage = event.message
+                                cooldownTracker.recordFailure(candidateProvider.id)
+                                modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                            }
                         }
+                    }
+
+                    if (!attemptSuccess && !attemptFailed) {
+                        if (buffer.toString().isNotBlank()) {
+                            attemptSuccess = true
+                        } else {
+                            lastErrorMessage = "No reply received from ${candidateModel.displayName}."
+                            cooldownTracker.recordFailure(candidateProvider.id)
+                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                        }
+                    }
+
+                    if (attemptSuccess) {
+                        val event = completedEvent
+                        val end = System.currentTimeMillis()
+                        val duration = end - requestStart
+                        val ttft = firstTokenTime?.let { it - requestStart }
+                        val cost = costCalculator.estimateCostUsd(candidateModel, event?.inputTokens, event?.outputTokens)
+                        cooldownTracker.recordSuccess(candidateProvider.id)
+                        errorBannerState.value = null
+                        messageSaved = true
+                        chatDao.upsertMessage(
+                            MessageEntity(
+                                id = assistantMsgId,
+                                conversationId = convId,
+                                role = MessageRole.ASSISTANT.name,
+                                content = buffer.toString(),
+                                timestamp = end,
+                                modelId = candidateModel.id,
+                                modelName = candidateModel.displayName,
+                                providerId = candidateProvider.id,
+                                providerName = candidateProvider.displayName,
+                                inputTokens = event?.inputTokens,
+                                outputTokens = event?.outputTokens,
+                                totalTokens = event?.totalTokens,
+                                cachedTokens = event?.cachedTokens,
+                                reasoningTokens = event?.reasoningTokens,
+                                isTokenUsageEstimated = event?.isTokenUsageEstimated ?: true,
+                                responseTimeMs = duration,
+                                timeToFirstTokenMs = ttft,
+                                tokensPerSecond = null,
+                                estimatedCostUsd = cost,
+                                routingMode = decision.mode.name,
+                                routingReason = activeReason,
+                                isError = false,
+                                errorMessage = null
+                            )
+                        )
+                        val existingConv = chatDao.getConversation(convId)
+                        chatDao.upsertConversation(
+                            ConversationEntity(
+                                id = convId,
+                                title = existingConv?.title ?: trimmed.take(48),
+                                createdAt = existingConv?.createdAt ?: now,
+                                updatedAt = end,
+                                lastMessagePreview = buffer.toString().take(80),
+                                selectedModelId = candidateModel.id,
+                                selectedProviderId = candidateProvider.id,
+                                routingMode = decision.mode.name,
+                                messageCount = history.size + 1
+                            )
+                        )
+                        analyticsRepository.recordRequest(
+                            RequestLog(
+                                requestId = requestId,
+                                conversationId = convId,
+                                messageId = assistantMsgId,
+                                providerId = candidateProvider.id,
+                                modelId = candidateModel.id,
+                                apiKeyAlias = cred?.alias ?: "Keyless",
+                                requestTimestamp = requestStart,
+                                completionTimestamp = end,
+                                inputTokens = event?.inputTokens,
+                                outputTokens = event?.outputTokens,
+                                totalTokens = event?.totalTokens,
+                                timeToFirstTokenMs = ttft,
+                                totalDurationMs = duration,
+                                estimatedCostUsd = cost,
+                                status = RequestStatus.SUCCESS,
+                                routingMode = decision.mode,
+                                routingReason = activeReason,
+                                retryCount = attemptIdx,
+                                fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
+                            )
+                        )
+                        break
+                    } else if (attemptIdx == candidates.lastIndex) {
+                        errorBannerState.value = lastErrorMessage ?: "All Auto models failed to respond."
                     }
                 }
             } catch (_: CancellationException) {
@@ -459,16 +572,16 @@ class HomeViewModel @Inject constructor(
                                     role = MessageRole.ASSISTANT.name,
                                     content = buffer.toString(),
                                     timestamp = System.currentTimeMillis(),
-                                    modelId = decision.selectedModel.id,
-                                    modelName = decision.selectedModel.displayName,
-                                    providerId = decision.selectedProvider.id,
-                                    providerName = decision.selectedProvider.displayName,
+                                    modelId = activeModel.id,
+                                    modelName = activeModel.displayName,
+                                    providerId = activeProvider.id,
+                                    providerName = activeProvider.displayName,
                                     inputTokens = null, outputTokens = null, totalTokens = null,
                                     cachedTokens = null, reasoningTokens = null, isTokenUsageEstimated = true,
                                     responseTimeMs = System.currentTimeMillis() - requestStart,
                                     timeToFirstTokenMs = firstTokenTime?.let { it - requestStart },
                                     tokensPerSecond = null, estimatedCostUsd = null,
-                                    routingMode = decision.mode.name, routingReason = decision.reason,
+                                    routingMode = decision.mode.name, routingReason = activeReason,
                                     isError = false, errorMessage = null
                                 )
                             )

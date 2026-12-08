@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -99,7 +100,7 @@ data class PlaygroundUiState(
         get() = when (selectedSearchEngineId) {
             SearchProviderType.PARALLEL.id -> "Engines: Parallel Search"
             SearchProviderType.KEENABLE.id -> "Engines: Keenable Search"
-            else -> "Engines: Parallel Search \u2192 Keenable Search"
+            else -> "Engines: Parallel Search/Keenable Search"
         }
 }
 
@@ -179,13 +180,20 @@ class PlaygroundViewModel @Inject constructor(
 
             val effectivePrompt = if (useWebSearch) {
                 isSearchingWeb.value = true
+                val searchSettings = settingsDataStore.settingsFlow.first()
+                val enabledEngines = buildList {
+                    if (searchSettings.parallelSearchEnabled) add(SearchProviderType.PARALLEL)
+                    if (searchSettings.keenableSearchEnabled) add(SearchProviderType.KEENABLE)
+                }
                 val enginesToTry = when (engineId) {
-                    SearchProviderType.PARALLEL.id -> listOf(SearchProviderType.PARALLEL)
-                    SearchProviderType.KEENABLE.id -> listOf(SearchProviderType.KEENABLE)
-                    else -> listOf(SearchProviderType.PARALLEL, SearchProviderType.KEENABLE)
+                    SearchProviderType.PARALLEL.id -> enabledEngines.filter { it == SearchProviderType.PARALLEL }
+                    SearchProviderType.KEENABLE.id -> enabledEngines.filter { it == SearchProviderType.KEENABLE }
+                    else -> enabledEngines
                 }
                 var finalResp: WebSearchResponse? = null
-                var lastErr: Throwable? = null
+                var lastErr: Throwable? = if (enginesToTry.isEmpty()) {
+                    IllegalStateException("Enable Parallel or Keenable in Providers first.")
+                } else null
                 for (engine in enginesToTry) {
                     val res = webSearchClient.search(engine, trimmed)
                     val resp = res.getOrNull()

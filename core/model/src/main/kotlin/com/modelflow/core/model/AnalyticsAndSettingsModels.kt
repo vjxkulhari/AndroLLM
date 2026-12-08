@@ -95,5 +95,8 @@ data class AppSettings(
     val biometricLockEnabled: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val playgroundWebSearchEnabled: Boolean = false,
-    val playgroundSearchProviderId: String = "auto"
+    val playgroundSearchProviderId: String = "auto",
+    val parallelSearchEnabled: Boolean = true,
+    val keenableSearchEnabled: Boolean = true,
+    val deletedDefaultProviderIds: Set<String> = emptySet()
 )

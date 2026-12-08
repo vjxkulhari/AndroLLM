@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.DrawerValue
@@ -476,22 +477,48 @@ fun ChatScreen(
                                 )
                             }
 
+                            var chatModelSearch by remember { mutableStateOf("") }
                             DropdownMenu(
                                 expanded = showModelMenu,
-                                onDismissRequest = { showModelMenu = false }
+                                onDismissRequest = {
+                                    showModelMenu = false
+                                    chatModelSearch = ""
+                                }
                             ) {
-                                if (state.availableModels.isEmpty()) {
+                                if (state.groupedModels.isEmpty()) {
                                     DropdownMenuItem(
                                         text = { Text("No models synced yet") },
                                         onClick = { showModelMenu = false }
                                     )
                                 } else {
-                                    state.availableModels.forEach { model ->
+                                    OutlinedTextField(
+                                        value = chatModelSearch,
+                                        onValueChange = { chatModelSearch = it },
+                                        placeholder = { Text("Search model...") },
+                                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                    val cq = chatModelSearch.trim().lowercase()
+                                    val filteredChatModels = state.groupedModels.filter {
+                                        cq.isEmpty() ||
+                                            it.representative.displayName.lowercase().contains(cq) ||
+                                            it.representative.id.lowercase().contains(cq)
+                                    }
+                                    filteredChatModels.forEach { group ->
+                                        val label = if (group.providerCount > 1) {
+                                            "${group.representative.displayName} (${group.providerCount} providers)"
+                                        } else {
+                                            group.representative.displayName
+                                        }
                                         DropdownMenuItem(
-                                            text = { Text(model.displayName) },
+                                            text = { Text(label) },
                                             onClick = {
-                                                viewModel.selectManualModel(model)
+                                                viewModel.selectManualModel(group.representative)
                                                 showModelMenu = false
+                                                chatModelSearch = ""
                                             }
                                         )
                                     }

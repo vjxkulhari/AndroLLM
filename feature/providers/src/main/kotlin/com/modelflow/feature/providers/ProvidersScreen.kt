@@ -15,12 +15,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +94,7 @@ fun ProvidersScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedProviderForKey by remember { mutableStateOf<ProviderInfo?>(null) }
     var showAddProviderDialog by remember { mutableStateOf(false) }
+    var savedProviderSearchQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let {
@@ -107,37 +113,81 @@ fun ProvidersScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 110.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
+                    val hasActiveKey = state.providers.any { provider ->
+                        provider.isEnabled &&
+                            (state.credentialsByProvider[provider.id]?.any { it.isEnabled } == true) &&
+                            provider.connectionStatus == ConnectionStatus.CONNECTED
+                    } || state.keylessProviders.any { it.isEnabled && it.connectionStatus == ConnectionStatus.CONNECTED }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 4.dp),
+                            .padding(bottom = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
                                 text = "AI Providers",
-                                style = MaterialTheme.typography.headlineMedium,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = palette.primaryText
                             )
                             Text(
-                                text = "Keys are encrypted with Android Keystore AES-256-GCM",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "AES-256-GCM encrypted keys",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = palette.secondaryText
                             )
                         }
-                        if (state.providers.isNotEmpty()) {
-                            LiquidGlassPillButton(onClick = { showAddProviderDialog = true }) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(4.dp))
-                                Text("Add")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LiquidGlassPillButton(
+                                onClick = { viewModel.testAllActiveProviders() },
+                                isPrimary = false,
+                                enabled = !state.isTestingAll
+                            ) {
+                                if (state.isTestingAll) {
+                                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (hasActiveKey) ModelFlowColors.Success
+                                                else palette.secondaryText.copy(alpha = 0.45f)
+                                            )
+                                    )
+                                }
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(if (state.isTestingAll) "Testing" else "Test")
+                            }
+                            if (state.providers.isNotEmpty()) {
+                                LiquidGlassPillButton(onClick = { showAddProviderDialog = true }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.size(3.dp))
+                                    Text("Add")
+                                }
                             }
                         }
                     }
+                }
+
+                item(key = "saved_providers_search") {
+                    OutlinedTextField(
+                        value = savedProviderSearchQuery,
+                        onValueChange = { savedProviderSearchQuery = it },
+                        label = { Text("Search saved providers") },
+                        placeholder = { Text("OpenAI, Kilo, Parallel...") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 if (state.providers.isEmpty()) {
@@ -170,7 +220,25 @@ fun ProvidersScreen(
                     }
                 }
 
-                items(state.providers, key = { it.id }) { provider ->
+                val providerFilter = savedProviderSearchQuery.trim().lowercase()
+                val filteredProviders = state.providers.filter {
+                    providerFilter.isEmpty() ||
+                        it.displayName.lowercase().contains(providerFilter) ||
+                        it.id.lowercase().contains(providerFilter)
+                }
+                val filteredKeylessProviders = state.keylessProviders.filter {
+                    providerFilter.isEmpty() ||
+                        it.displayName.lowercase().contains(providerFilter) ||
+                        it.id.lowercase().contains(providerFilter)
+                }
+                val filteredSearchProviders = SearchProviderType.entries.filter {
+                    it.id !in state.deletedDefaultProviderIds &&
+                        (providerFilter.isEmpty() ||
+                            it.displayName.lowercase().contains(providerFilter) ||
+                            it.id.lowercase().contains(providerFilter))
+                }
+
+                items(filteredProviders, key = { it.id }) { provider ->
                     val keys = state.credentialsByProvider[provider.id].orEmpty()
                     val providerModels = state.modelsByProvider[provider.id].orEmpty()
                     val isTesting = state.testingProviderId == provider.id
@@ -186,42 +254,74 @@ fun ProvidersScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ProviderIconBadge(providerType = provider.type)
-                                Spacer(modifier = Modifier.size(12.dp))
+                                ProviderIconBadge(providerType = provider.type, size = 32.dp)
+                                Spacer(modifier = Modifier.size(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = provider.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.primaryText
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
                                     val statusColor = when (provider.connectionStatus) {
                                         ConnectionStatus.CONNECTED -> ModelFlowColors.Success
                                         ConnectionStatus.ERROR -> ModelFlowColors.Error
                                         ConnectionStatus.TESTING -> palette.accent
                                         ConnectionStatus.DISCONNECTED -> palette.secondaryText
                                     }
+                                    val enabledModelsCount = providerModels.count { it.isEnabled }
+                                    val totalModelsCount = providerModels.size
+                                    val modelsSummary = if (totalModelsCount > 0) {
+                                        "$enabledModelsCount/$totalModelsCount models on"
+                                    } else {
+                                        "${provider.availableModelsCount} models"
+                                    }
                                     Text(
-                                        text = "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • ${provider.availableModelsCount} models",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        text = "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • $modelsSummary",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = statusColor
                                     )
                                 }
                             }
-                            Switch(
-                                checked = provider.isEnabled,
-                                onCheckedChange = { viewModel.toggleProviderEnabled(provider.id, it) }
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { selectedProviderForKey = provider },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "Add Key",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { viewModel.deleteProvider(provider.id) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete provider",
+                                            tint = ModelFlowColors.Error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = provider.isEnabled,
+                                        onCheckedChange = { viewModel.toggleProviderEnabled(provider.id, it) }
+                                    )
+                                }
+                            }
                         }
 
                         if (keys.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             keys.forEach { key ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
+                                        .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -233,36 +333,37 @@ fun ProvidersScreen(
                                             imageVector = Icons.Rounded.Key,
                                             contentDescription = null,
                                             tint = if (key.isPreferred) palette.accent else palette.secondaryText,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
-                                        Spacer(modifier = Modifier.size(8.dp))
-                                        Column {
-                                            Text(
-                                                text = key.alias,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = palette.primaryText
-                                            )
-                                            Text(
-                                                text = key.maskedKey,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.secondaryText
-                                            )
-                                        }
+                                        Spacer(modifier = Modifier.size(6.dp))
+                                        Text(
+                                            text = "${key.alias} (${key.maskedKey})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = palette.secondaryText,
+                                            maxLines = 1
+                                        )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { viewModel.setPreferredKey(provider.id, key.id) }) {
+                                        IconButton(
+                                            onClick = { viewModel.setPreferredKey(provider.id, key.id) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Star,
                                                 contentDescription = "Set preferred",
-                                                tint = if (key.isPreferred) palette.accent else palette.secondaryText
+                                                tint = if (key.isPreferred) palette.accent else palette.secondaryText,
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
-                                        IconButton(onClick = { viewModel.deleteKey(key.id) }) {
+                                        IconButton(
+                                            onClick = { viewModel.deleteKey(key.id) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Delete,
                                                 contentDescription = "Delete key",
-                                                tint = ModelFlowColors.Error
+                                                tint = ModelFlowColors.Error,
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
@@ -271,30 +372,31 @@ fun ProvidersScreen(
                         }
 
                         if (providerModels.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             val enabledCount = providerModels.count { it.isEnabled }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { showModels = !showModels }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Models ($enabledCount/${providerModels.size} enabled)",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "Models ($enabledCount/${providerModels.size} on)",
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = palette.accent,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Icon(
                                     imageVector = if (showModels) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                                     contentDescription = "Toggle models",
-                                    tint = palette.accent
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             AnimatedVisibility(visible = showModels) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     providerModels.forEach { model ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -303,7 +405,7 @@ fun ProvidersScreen(
                                         ) {
                                             Text(
                                                 text = model.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = if (model.isEnabled) palette.primaryText else palette.secondaryText,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -318,60 +420,178 @@ fun ProvidersScreen(
                                 }
                             }
                         }
+                    }
+                }
 
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LiquidGlassPillButton(
-                                onClick = { selectedProviderForKey = provider },
-                                isPrimary = keys.isEmpty(),
-                                modifier = Modifier.weight(1f)
+                if (filteredKeylessProviders.isNotEmpty()) {
+                    item(key = "keyless_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "No Key Needed (Free)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primaryText
+                        )
+                        Text(
+                            text = "Pre-added keyless AI providers. Toggle ON or OFF anytime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText
+                        )
+                    }
+
+                    items(filteredKeylessProviders, key = { "keyless_${it.id}" }) { provider ->
+                        val providerModels = state.modelsByProvider[provider.id].orEmpty()
+                        val isTesting = state.testingProviderId == provider.id
+                        var showModels by remember { mutableStateOf(false) }
+
+                        LiquidGlassCard(elevated = provider.isEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Add Key")
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ProviderIconBadge(providerType = provider.type, size = 32.dp)
+                                    Spacer(modifier = Modifier.size(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = provider.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.primaryText
+                                        )
+                                        val enabledModelsCount = providerModels.count { it.isEnabled }
+                                        val totalModelsCount = providerModels.size
+                                        val modelsSummary = if (totalModelsCount > 0) {
+                                            "$enabledModelsCount/$totalModelsCount models on"
+                                        } else {
+                                            "${provider.availableModelsCount} models"
+                                        }
+                                        val statusText = when {
+                                            isTesting -> "Syncing..."
+                                            !provider.isEnabled -> "Off"
+                                            provider.connectionStatus == ConnectionStatus.ERROR ->
+                                                "Error • $modelsSummary"
+                                            else -> "On • $modelsSummary"
+                                        }
+                                        val statusColor = when {
+                                            !provider.isEnabled -> palette.secondaryText
+                                            provider.connectionStatus == ConnectionStatus.ERROR -> ModelFlowColors.Error
+                                            else -> ModelFlowColors.Success
+                                        }
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = statusColor
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { viewModel.deleteProvider(provider.id) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete provider",
+                                            tint = ModelFlowColors.Error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = provider.isEnabled,
+                                        onCheckedChange = { viewModel.toggleProviderEnabled(provider.id, it) }
+                                    )
+                                }
                             }
 
-                            if (keys.isNotEmpty()) {
-                                LiquidGlassPillButton(
-                                    onClick = { viewModel.testAndDiscoverModels(provider.id) },
-                                    isPrimary = false,
-                                    enabled = !isTesting,
-                                    modifier = Modifier.weight(1f)
+                            if (providerModels.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val enabledModelsCount = providerModels.count { it.isEnabled }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showModels = !showModels }
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (isTesting) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = if (showModels) {
+                                            "Hide models ($enabledModelsCount/${providerModels.size} on)"
+                                        } else {
+                                            "Show models ($enabledModelsCount/${providerModels.size} on)"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = if (showModels) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = showModels) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        providerModels.forEach { model ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = model.displayName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.primaryText,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Switch(
+                                                    checked = model.isEnabled,
+                                                    onCheckedChange = { enabled ->
+                                                        viewModel.toggleModelEnabled(model.id, model.providerId, enabled)
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text(if (isTesting) "Syncing..." else "Test & Sync")
                                 }
                             }
                         }
                     }
                 }
 
-                item(key = "web_search_header") {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Web Search Providers (Keyless)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.primaryText
-                    )
-                    Text(
-                        text = "Used by Playground Web Search. No API key required.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText
-                    )
+                if (filteredSearchProviders.isNotEmpty()) {
+                    item(key = "web_search_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Web Search Providers (Keyless)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primaryText
+                        )
+                        Text(
+                            text = "Used by Playground Web Search. No API key required.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText
+                        )
+                    }
                 }
 
-                items(SearchProviderType.entries, key = { "search_${it.id}" }) { searchProvider ->
-                    val isTestingSearch = state.testingSearchProvider == searchProvider
-                    LiquidGlassCard(elevated = true) {
+                items(filteredSearchProviders, key = { "search_${it.id}" }) { searchProvider ->
+                    val isSearchEnabled = when (searchProvider) {
+                        SearchProviderType.PARALLEL -> state.parallelSearchEnabled
+                        SearchProviderType.KEENABLE -> state.keenableSearchEnabled
+                    }
+                    LiquidGlassCard(elevated = isSearchEnabled) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -383,7 +603,7 @@ fun ProvidersScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(32.dp)
                                         .clip(CircleShape)
                                         .background(palette.accent.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
@@ -392,42 +612,40 @@ fun ProvidersScreen(
                                         imageVector = Icons.Rounded.Language,
                                         contentDescription = null,
                                         tint = palette.accent,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.size(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = searchProvider.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.primaryText
                                     )
                                     Text(
-                                        text = searchProvider.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.secondaryText
-                                    )
-                                    Text(
-                                        text = "Keyless • Built-in",
+                                        text = if (isSearchEnabled) "On • Keyless search" else "Off",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = ModelFlowColors.Success
+                                        color = if (isSearchEnabled) ModelFlowColors.Success else palette.secondaryText
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.size(8.dp))
-                            LiquidGlassPillButton(
-                                onClick = { viewModel.testSearchProvider(searchProvider) },
-                                isPrimary = false,
-                                enabled = !isTestingSearch
-                            ) {
-                                if (isTestingSearch) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { viewModel.deleteSearchProvider(searchProvider) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "Delete search provider",
+                                        tint = ModelFlowColors.Error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                                Spacer(modifier = Modifier.size(4.dp))
-                                Text(if (isTestingSearch) "Testing..." else "Test")
+                                Switch(
+                                    checked = isSearchEnabled,
+                                    onCheckedChange = { viewModel.toggleSearchProvider(searchProvider, it) }
+                                )
                             }
                         }
                     }
@@ -463,8 +681,10 @@ private fun AddProviderDialog(
     onDismiss: () -> Unit,
     onSave: (ProviderType, alias: String, rawKey: String, customBaseUrl: String?) -> Unit
 ) {
+    val palette = LocalLiquidGlassPalette.current
     var selectedType by remember { mutableStateOf<ProviderType?>(null) }
-    var showTypeMenu by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isPickingProvider by remember { mutableStateOf(true) }
     var alias by remember { mutableStateOf("") }
     var rawKey by remember { mutableStateOf("") }
     var customUrl by remember { mutableStateOf("") }
@@ -473,30 +693,91 @@ private fun AddProviderDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Provider") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box {
-                    LiquidGlassPillButton(
-                        onClick = { showTypeMenu = true },
-                        isPrimary = false,
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isPickingProvider || selectedType == null) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Search a provider") },
+                        placeholder = { Text("OpenAI, Gemini, Kilo, OVH...") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth()
+                    )
+
+                    val q = searchQuery.trim().lowercase()
+                    val filtered = ProviderType.entries
+                        .filter { it.requiresApiKey }
+                        .filter { type ->
+                            q.isEmpty() ||
+                                type.displayName.lowercase().contains(q) ||
+                                type.id.lowercase().contains(q)
+                        }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(selectedType?.displayName ?: "Select Provider")
-                    }
-                    DropdownMenu(
-                        expanded = showTypeMenu,
-                        onDismissRequest = { showTypeMenu = false }
-                    ) {
-                        ProviderType.entries.forEach { type ->
-                            DropdownMenuItem(
-                                leadingIcon = { ProviderIconBadge(providerType = type, size = 28.dp) },
-                                text = { Text(type.displayName) },
+                        filtered.forEach { type ->
+                            ProviderPickerRow(
+                                type = type,
+                                selected = selectedType == type,
+                                badgeText = "API key",
                                 onClick = {
                                     selectedType = type
                                     alias = "${type.displayName} Key"
                                     customUrl = type.defaultBaseUrl
-                                    showTypeMenu = false
+                                    isPickingProvider = false
                                 }
                             )
+                        }
+                        if (filtered.isEmpty()) {
+                            Text(
+                                text = "No providers match \"$searchQuery\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondaryText,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                } else {
+                    val chosen = selectedType!!
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isPickingProvider = true }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            ProviderIconBadge(providerType = chosen, size = 32.dp)
+                            Column {
+                                Text(
+                                    text = chosen.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.primaryText
+                                )
+                                Text(
+                                    text = if (chosen.requiresApiKey) "API Key Required" else "No Key Needed (Free)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (chosen.requiresApiKey) palette.secondaryText else ModelFlowColors.Success
+                                )
+                            }
+                        }
+                        TextButton(onClick = { isPickingProvider = true }) {
+                            Text("Change")
                         }
                     }
                 }
@@ -566,6 +847,47 @@ private fun AddProviderDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ProviderPickerRow(
+    type: ProviderType,
+    selected: Boolean,
+    badgeText: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalLiquidGlassPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) palette.accent.copy(alpha = 0.14f) else palette.glassSurface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            ProviderIconBadge(providerType = type, size = 28.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = type.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.primaryText
+                )
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (type.requiresApiKey) palette.secondaryText else ModelFlowColors.Success
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -659,9 +981,20 @@ private fun ProviderIconBadge(
         ProviderType.MISTRAL -> Color(0xFFFF7000)
         ProviderType.XAI -> if (palette.isDark) Color(0xFFF8FAFC) else Color(0xFF111827)
         ProviderType.TOGETHER -> Color(0xFF0EA5E9)
+        ProviderType.AMD_TOKEN_LAB -> Color(0xFFED1C24)
+        ProviderType.NVIDIA_NIM -> Color(0xFF76B900)
+        ProviderType.CEREBRAS -> Color(0xFFF97316)
+        ProviderType.XKIRO -> Color(0xFF8B5CF6)
+        ProviderType.APINEX -> Color(0xFF0284C7)
+        ProviderType.COHERE -> Color(0xFF39594D)
+        ProviderType.HUGGINGFACE -> Color(0xFFFFD21E)
+        ProviderType.REQUESTY -> Color(0xFF6366F1)
+        ProviderType.Z_AI -> Color(0xFF2563EB)
         ProviderType.KILO_GATEWAY -> Color(0xFF22C55E)
         ProviderType.OVH_AI -> Color(0xFF0050D7)
         ProviderType.AI_HORDE -> Color(0xFFA855F7)
+        ProviderType.HAL_X -> Color(0xFF14B8A6)
+        ProviderType.AI_SENSE -> Color(0xFFF59E0B)
         ProviderType.CUSTOM -> Color(0xFF64748B)
     }
 
@@ -781,7 +1114,9 @@ private fun ProviderIconBadge(
                     drawCircle(brandColor, radius = w * 0.26f, center = Offset(w * 0.36f, h * 0.5f), style = stroke)
                     drawCircle(brandColor, radius = w * 0.26f, center = Offset(w * 0.64f, h * 0.5f), style = stroke)
                 }
-                ProviderType.KILO_GATEWAY, ProviderType.OVH_AI, ProviderType.AI_HORDE -> {
+                ProviderType.KILO_GATEWAY, ProviderType.OVH_AI, ProviderType.AI_HORDE, ProviderType.HAL_X, ProviderType.AI_SENSE,
+                ProviderType.AMD_TOKEN_LAB, ProviderType.NVIDIA_NIM, ProviderType.CEREBRAS, ProviderType.XKIRO,
+                ProviderType.APINEX, ProviderType.COHERE, ProviderType.HUGGINGFACE, ProviderType.REQUESTY, ProviderType.Z_AI -> {
                     drawCircle(brandColor, radius = w * 0.36f, style = stroke)
                     drawLine(brandColor, Offset(w * 0.32f, h * 0.5f), Offset(w * 0.68f, h * 0.5f), strokeWidth = w * 0.14f, cap = StrokeCap.Round)
                     drawLine(brandColor, Offset(w * 0.5f, h * 0.32f), Offset(w * 0.5f, h * 0.68f), strokeWidth = w * 0.14f, cap = StrokeCap.Round)

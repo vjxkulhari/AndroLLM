@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
@@ -91,10 +94,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.modelflow.core.designsystem.components.LiquidGlassBackground
 import com.modelflow.core.designsystem.components.LiquidGlassCard
+import com.modelflow.core.designsystem.components.LiquidGlassChip
 import com.modelflow.core.designsystem.components.LiquidGlassPillButton
 import com.modelflow.core.designsystem.theme.LocalLiquidGlassPalette
 import com.modelflow.core.designsystem.theme.ModelFlowColors
+import com.modelflow.core.model.GroupedChatModel
 import com.modelflow.core.model.MessageRole
+import com.modelflow.core.model.SearchProviderType
 import com.modelflow.core.ui.MarkdownText
 import kotlinx.coroutines.launch
 
@@ -510,7 +516,7 @@ fun HomeScreen(
         ) {
             PlaygroundSettingsPanel(
                 config = state.config,
-                availableModels = state.availableModels,
+                groupedModels = state.groupedModels,
                 onUpdateConfig = viewModel::updateConfig
             )
         }
@@ -520,12 +526,14 @@ fun HomeScreen(
 @Composable
 private fun PlaygroundSettingsPanel(
     config: PlaygroundConfig,
-    availableModels: List<com.modelflow.core.model.ModelInfo>,
+    groupedModels: List<GroupedChatModel>,
     onUpdateConfig: ((PlaygroundConfig) -> PlaygroundConfig) -> Unit
 ) {
     val palette = LocalLiquidGlassPalette.current
     var showModelMenu by remember { mutableStateOf(false) }
+    var modelSearchQuery by remember { mutableStateOf("") }
     var showDictationMenu by remember { mutableStateOf(false) }
+    var dictationSearchQuery by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -552,21 +560,56 @@ private fun PlaygroundSettingsPanel(
                 )
                 Icon(Icons.Rounded.ExpandMore, contentDescription = null)
             }
-            DropdownMenu(expanded = showModelMenu, onDismissRequest = { showModelMenu = false }) {
+            DropdownMenu(
+                expanded = showModelMenu,
+                onDismissRequest = {
+                    showModelMenu = false
+                    modelSearchQuery = ""
+                }
+            ) {
+                OutlinedTextField(
+                    value = modelSearchQuery,
+                    onValueChange = { modelSearchQuery = it },
+                    placeholder = { Text("Search model...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
                 DropdownMenuItem(
                     text = { Text("Auto (fallback chain)") },
                     onClick = {
                         onUpdateConfig { it.copy(selectedModel = null) }
                         showModelMenu = false
+                        modelSearchQuery = ""
                     }
                 )
-                availableModels.forEach { model ->
+                val q = modelSearchQuery.trim().lowercase()
+                val filteredGroups = groupedModels.filter {
+                    q.isEmpty() ||
+                        it.representative.displayName.lowercase().contains(q) ||
+                        it.representative.id.lowercase().contains(q)
+                }
+                filteredGroups.forEach { group ->
+                    val label = if (group.providerCount > 1) {
+                        "${group.representative.displayName} (${group.providerCount} providers)"
+                    } else {
+                        group.representative.displayName
+                    }
                     DropdownMenuItem(
-                        text = { Text(model.displayName) },
+                        text = { Text(label) },
                         onClick = {
-                            onUpdateConfig { it.copy(selectedModel = model) }
+                            onUpdateConfig { it.copy(selectedModel = group.representative) }
                             showModelMenu = false
+                            modelSearchQuery = ""
                         }
+                    )
+                }
+                if (filteredGroups.isEmpty() && q.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("No models match \"$modelSearchQuery\"") },
+                        onClick = {}
                     )
                 }
             }
@@ -588,21 +631,56 @@ private fun PlaygroundSettingsPanel(
                 )
                 Icon(Icons.Rounded.ExpandMore, contentDescription = null)
             }
-            DropdownMenu(expanded = showDictationMenu, onDismissRequest = { showDictationMenu = false }) {
+            DropdownMenu(
+                expanded = showDictationMenu,
+                onDismissRequest = {
+                    showDictationMenu = false
+                    dictationSearchQuery = ""
+                }
+            ) {
+                OutlinedTextField(
+                    value = dictationSearchQuery,
+                    onValueChange = { dictationSearchQuery = it },
+                    placeholder = { Text("Search model...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
                 DropdownMenuItem(
                     text = { Text("Auto (fallback chain)") },
                     onClick = {
                         onUpdateConfig { it.copy(dictationModel = null) }
                         showDictationMenu = false
+                        dictationSearchQuery = ""
                     }
                 )
-                availableModels.forEach { model ->
+                val dq = dictationSearchQuery.trim().lowercase()
+                val filteredDictGroups = groupedModels.filter {
+                    dq.isEmpty() ||
+                        it.representative.displayName.lowercase().contains(dq) ||
+                        it.representative.id.lowercase().contains(dq)
+                }
+                filteredDictGroups.forEach { group ->
+                    val label = if (group.providerCount > 1) {
+                        "${group.representative.displayName} (${group.providerCount} providers)"
+                    } else {
+                        group.representative.displayName
+                    }
                     DropdownMenuItem(
-                        text = { Text(model.displayName) },
+                        text = { Text(label) },
                         onClick = {
-                            onUpdateConfig { it.copy(dictationModel = model) }
+                            onUpdateConfig { it.copy(dictationModel = group.representative) }
                             showDictationMenu = false
+                            dictationSearchQuery = ""
                         }
+                    )
+                }
+                if (filteredDictGroups.isEmpty() && dq.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("No models match \"$dictationSearchQuery\"") },
+                        onClick = {}
                     )
                 }
             }
@@ -718,16 +796,44 @@ private fun PlaygroundSettingsPanel(
                 color = palette.secondaryText
             )
         }
+        val enginesSubtitle = when (config.searchEngineId) {
+            SearchProviderType.PARALLEL.id -> "Engines: Parallel Search"
+            SearchProviderType.KEENABLE.id -> "Engines: Keenable Search"
+            else -> "Engines: Parallel Search/Keenable Search"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Search the web", style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Search the web", style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+                Text(enginesSubtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+            }
             Switch(
                 checked = config.webSearchEnabled,
                 onCheckedChange = { on -> onUpdateConfig { it.copy(webSearchEnabled = on) } }
             )
+        }
+        AnimatedVisibility(visible = config.webSearchEnabled) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "home_search_auto") {
+                    LiquidGlassChip(
+                        selected = config.searchEngineId == "auto",
+                        onClick = { onUpdateConfig { it.copy(searchEngineId = "auto") } }
+                    ) {
+                        Text("Parallel / Keenable")
+                    }
+                }
+                items(SearchProviderType.entries, key = { it.id }) { sp ->
+                    LiquidGlassChip(
+                        selected = config.searchEngineId == sp.id,
+                        onClick = { onUpdateConfig { it.copy(searchEngineId = sp.id) } }
+                    ) {
+                        Text("${sp.shortName} Search")
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))

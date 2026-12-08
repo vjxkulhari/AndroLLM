@@ -94,7 +94,10 @@ class ModelRouter @Inject constructor(
         val best = scored.first()
         val bestModel = best.first
         val bestProvider = providerById.getValue(bestModel.providerId)
-        val fallbacks = scored.drop(1).take(3).map { it.first to providerById.getValue(it.first.providerId) }
+        val remaining = scored.drop(1)
+        val prioritizedFallbacks = remaining.filter { it.first.providerId != bestModel.providerId } +
+            remaining.filter { it.first.providerId == bestModel.providerId }
+        val fallbacks = prioritizedFallbacks.take(6).map { it.first to providerById.getValue(it.first.providerId) }
 
         val reason = when (mode) {
             RoutingMode.FASTEST -> "Fastest mode: selected ${bestModel.displayName} for lowest predicted latency."

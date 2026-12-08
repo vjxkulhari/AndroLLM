@@ -29,6 +29,9 @@ interface ProviderDao {
 
     @Query("UPDATE providers SET connectionStatus = :status, availableModelsCount = :modelsCount, lastSuccessfulRequestAt = :lastSuccess WHERE id = :id")
     suspend fun updateConnectionStatus(id: String, status: String, modelsCount: Int, lastSuccess: Long?)
+
+    @Query("DELETE FROM providers WHERE id = :id")
+    suspend fun deleteProvider(id: String)
 }
 
 @Dao
@@ -94,7 +97,8 @@ interface ModelDao {
                     isExcludedFromAuto = prev.isExcludedFromAuto,
                     isDefault = prev.isDefault,
                     averageLatencyMs = prev.averageLatencyMs,
-                    usageCount = prev.usageCount
+                    usageCount = prev.usageCount,
+                    autoDisableLocked = prev.autoDisableLocked
                 )
             } else m
         }
@@ -106,6 +110,16 @@ interface ModelDao {
 
     @Query("UPDATE models SET isEnabled = :enabled WHERE id = :modelId AND providerId = :providerId")
     suspend fun setEnabled(modelId: String, providerId: String, enabled: Boolean)
+
+    @Query(
+        "UPDATE models SET isEnabled = :enabled, " +
+            "autoDisableLocked = CASE WHEN :enabled = 1 THEN 1 ELSE autoDisableLocked END " +
+            "WHERE id = :modelId AND providerId = :providerId"
+    )
+    suspend fun setEnabledByUser(modelId: String, providerId: String, enabled: Boolean)
+
+    @Query("UPDATE models SET isEnabled = 0 WHERE id = :modelId AND providerId = :providerId AND autoDisableLocked = 0")
+    suspend fun autoDisableIfNotLocked(modelId: String, providerId: String)
 
     @Query("UPDATE models SET isExcludedFromAuto = :excluded WHERE id = :modelId AND providerId = :providerId")
     suspend fun setExcludedFromAuto(modelId: String, providerId: String, excluded: Boolean)

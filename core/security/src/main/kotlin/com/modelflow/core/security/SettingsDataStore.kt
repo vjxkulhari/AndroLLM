@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.modelflow.core.model.AppSettings
 import com.modelflow.core.model.BudgetConfig
@@ -46,6 +47,9 @@ class SettingsDataStore @Inject constructor(
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val PLAYGROUND_WEB_SEARCH_ENABLED = booleanPreferencesKey("playground_web_search_enabled")
         val PLAYGROUND_SEARCH_PROVIDER_ID = stringPreferencesKey("playground_search_provider_id")
+        val PARALLEL_SEARCH_ENABLED = booleanPreferencesKey("parallel_search_enabled")
+        val KEENABLE_SEARCH_ENABLED = booleanPreferencesKey("keenable_search_enabled")
+        val DELETED_DEFAULT_PROVIDER_IDS = stringSetPreferencesKey("deleted_default_provider_ids")
 
         val DAILY_BUDGET_USD = doublePreferencesKey("daily_budget_usd")
         val MONTHLY_BUDGET_USD = doublePreferencesKey("monthly_budget_usd")
@@ -76,7 +80,10 @@ class SettingsDataStore @Inject constructor(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             playgroundWebSearchEnabled = prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
             playgroundSearchProviderId = prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
-                ?.takeUnless { it == "none" } ?: "auto"
+                ?.takeUnless { it == "none" } ?: "auto",
+            parallelSearchEnabled = prefs[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
+            keenableSearchEnabled = prefs[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
+            deletedDefaultProviderIds = prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
         )
     }
 
@@ -113,7 +120,10 @@ class SettingsDataStore @Inject constructor(
                 onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
                 playgroundWebSearchEnabled = prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
                 playgroundSearchProviderId = prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
-                    ?.takeUnless { it == "none" } ?: "auto"
+                    ?.takeUnless { it == "none" } ?: "auto",
+                parallelSearchEnabled = prefs[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
+                keenableSearchEnabled = prefs[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
+                deletedDefaultProviderIds = prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
             )
             val updated = transform(current)
             prefs[Keys.THEME_MODE] = updated.themeMode.name
@@ -134,6 +144,9 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.ONBOARDING_COMPLETED] = updated.onboardingCompleted
             prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] = updated.playgroundWebSearchEnabled
             prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID] = updated.playgroundSearchProviderId
+            prefs[Keys.PARALLEL_SEARCH_ENABLED] = updated.parallelSearchEnabled
+            prefs[Keys.KEENABLE_SEARCH_ENABLED] = updated.keenableSearchEnabled
+            prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] = updated.deletedDefaultProviderIds
         }
     }
 

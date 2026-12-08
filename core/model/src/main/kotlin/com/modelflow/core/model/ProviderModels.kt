@@ -74,6 +74,69 @@ enum class ProviderType(
         supportsModelDiscovery = true,
         isOpenAiCompatible = true
     ),
+    AMD_TOKEN_LAB(
+        id = "amd_token_lab",
+        displayName = "AMD Token Labs",
+        defaultBaseUrl = "https://api.tokenlab.amd.com/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    NVIDIA_NIM(
+        id = "nvidia_nim",
+        displayName = "NVIDIA NIM",
+        defaultBaseUrl = "https://integrate.api.nvidia.com/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    CEREBRAS(
+        id = "cerebras",
+        displayName = "Cerebras",
+        defaultBaseUrl = "https://api.cerebras.ai/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    XKIRO(
+        id = "xkiro",
+        displayName = "xKiro",
+        defaultBaseUrl = "https://api.xkiro.com/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    APINEX(
+        id = "apinex",
+        displayName = "APInex",
+        defaultBaseUrl = "https://api.apinex.bond/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    COHERE(
+        id = "cohere",
+        displayName = "Cohere",
+        defaultBaseUrl = "https://api.cohere.ai/compatibility/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    HUGGINGFACE(
+        id = "huggingface",
+        displayName = "Hugging Face",
+        defaultBaseUrl = "https://router.huggingface.co/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    REQUESTY(
+        id = "requesty",
+        displayName = "Requesty",
+        defaultBaseUrl = "https://router.requesty.ai/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
+    Z_AI(
+        id = "z_ai",
+        displayName = "Z.ai",
+        defaultBaseUrl = "https://api.z.ai/api/paas/v4/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
     KILO_GATEWAY(
         id = "kilo_gateway",
         displayName = "Kilo Gateway (Free)",
@@ -94,6 +157,22 @@ enum class ProviderType(
         id = "ai_horde",
         displayName = "AI Horde (Free)",
         defaultBaseUrl = "https://aihorde.net/api/v2/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = false,
+        requiresApiKey = false
+    ),
+    HAL_X(
+        id = "hal_x",
+        displayName = "HAL-X (Keyless Decisions)",
+        defaultBaseUrl = "https://api.hal-x.ai/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = false,
+        requiresApiKey = false
+    ),
+    AI_SENSE(
+        id = "ai_sense",
+        displayName = "AI SENSE (Keyless Decisions)",
+        defaultBaseUrl = "https://aisenseapi.com/services/v1/",
         supportsModelDiscovery = true,
         isOpenAiCompatible = false,
         requiresApiKey = false

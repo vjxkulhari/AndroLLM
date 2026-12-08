@@ -16,13 +16,15 @@ class ProviderAdapterRegistry @Inject constructor(
     private val openAiAdapter: OpenAiCompatibleAdapter,
     private val geminiAdapter: GeminiProviderAdapter,
     private val anthropicAdapter: AnthropicProviderAdapter,
-    private val aiHordeAdapter: AiHordeProviderAdapter
+    private val aiHordeAdapter: AiHordeProviderAdapter,
+    private val decisionAdapter: DecisionProviderAdapter
 ) {
     fun adapterFor(providerType: ProviderType): AiProviderAdapter {
         return when {
             geminiAdapter.supports(providerType) -> geminiAdapter
             anthropicAdapter.supports(providerType) -> anthropicAdapter
             aiHordeAdapter.supports(providerType) -> aiHordeAdapter
+            decisionAdapter.supports(providerType) -> decisionAdapter
             else -> openAiAdapter
         }
     }

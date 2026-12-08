@@ -62,7 +62,7 @@ class ModelsViewModel @Inject constructor(
 
     fun toggleEnabled(model: ModelEntity) {
         viewModelScope.launch {
-            modelDao.setEnabled(model.id, model.providerId, !model.isEnabled)
+            modelDao.setEnabledByUser(model.id, model.providerId, !model.isEnabled)
         }
     }
 }

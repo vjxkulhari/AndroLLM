@@ -14,7 +14,7 @@ import androidx.room.RoomDatabase
         ModelPerformanceEntity::class,
         PromptTemplateEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ModelFlowDatabase : RoomDatabase() {
