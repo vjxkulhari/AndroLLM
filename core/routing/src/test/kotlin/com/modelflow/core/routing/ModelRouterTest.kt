@@ -1,0 +1,96 @@
+package com.modelflow.core.routing
+
+import com.modelflow.core.database.ModelPerformanceEntity
+import com.modelflow.core.model.ConnectionStatus
+import com.modelflow.core.model.ModelCapability
+import com.modelflow.core.model.ModelInfo
+import com.modelflow.core.model.ProviderInfo
+import com.modelflow.core.model.ProviderType
+import com.modelflow.core.model.RoutingMode
+import com.modelflow.core.model.TaskCategory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelRouterTest {
+
+    private val classifier = PromptClassifier()
+    private val cooldownTracker = ProviderCooldownTracker()
+    private val router = ModelRouter(classifier, cooldownTracker)
+
+    private val providers = listOf(
+        ProviderInfo("openai", ProviderType.OPENAI, "OpenAI", "https://api.openai.com/v1/", true, ConnectionStatus.CONNECTED, 2),
+        ProviderInfo("groq", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1/", true, ConnectionStatus.CONNECTED, 1)
+    )
+
+    private val models = listOf(
+        ModelInfo(
+            id = "gpt-4o",
+            providerId = "openai",
+            displayName = "GPT-4o",
+            capabilities = setOf(ModelCapability.CHAT, ModelCapability.CODING, ModelCapability.VISION),
+            inputPricePerMillionUsd = 2.5,
+            outputPricePerMillionUsd = 10.0
+        ),
+        ModelInfo(
+            id = "llama-3.1-8b-instant",
+            providerId = "groq",
+            displayName = "Llama 3.1 8B",
+            capabilities = setOf(ModelCapability.CHAT),
+            inputPricePerMillionUsd = 0.05,
+            outputPricePerMillionUsd = 0.08
+        )
+    )
+
+    @Test
+    fun `classifier detects coding prompt`() {
+        val category = classifier.classify("Write a Kotlin Jetpack Compose function to animate a card")
+        assertEquals(TaskCategory.CODING, category)
+    }
+
+    @Test
+    fun `economical mode selects lowest cost model`() {
+        val decision = router.selectModel(
+            prompt = "Hello",
+            mode = RoutingMode.ECONOMICAL,
+            models = models,
+            providers = providers,
+            performanceMap = emptyMap()
+        )
+        assertNotNull(decision)
+        assertEquals("llama-3.1-8b-instant", decision!!.selectedModel.id)
+    }
+
+    @Test
+    fun `fastest mode selects lowest latency model from performance history`() {
+        val perf = mapOf(
+            ("gpt-4o" to "openai") to ModelPerformanceEntity("gpt-4o", "openai", 10, 10, 1800.0, 400.0, 50.0, 0L),
+            ("llama-3.1-8b-instant" to "groq") to ModelPerformanceEntity("llama-3.1-8b-instant", "groq", 10, 10, 450.0, 120.0, 180.0, 0L)
+        )
+        val decision = router.selectModel(
+            prompt = "Quick question",
+            mode = RoutingMode.FASTEST,
+            models = models,
+            providers = providers,
+            performanceMap = perf
+        )
+        assertNotNull(decision)
+        assertEquals("llama-3.1-8b-instant", decision!!.selectedModel.id)
+    }
+
+    @Test
+    fun `cooldown excludes failing provider`() {
+        cooldownTracker.recordFailure("groq")
+        assertTrue(cooldownTracker.isInCooldown("groq"))
+        val decision = router.selectModel(
+            prompt = "Hello",
+            mode = RoutingMode.ECONOMICAL,
+            models = models,
+            providers = providers,
+            performanceMap = emptyMap()
+        )
+        assertNotNull(decision)
+        assertEquals("openai", decision!!.selectedProvider.id)
+    }
+}
