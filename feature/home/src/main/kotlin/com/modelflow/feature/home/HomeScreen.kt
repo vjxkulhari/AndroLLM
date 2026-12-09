@@ -81,6 +81,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -532,8 +533,10 @@ private fun PlaygroundSettingsPanel(
     val palette = LocalLiquidGlassPalette.current
     var showModelMenu by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
+    var showModelSuggestions by remember { mutableStateOf(false) }
     var showDictationMenu by remember { mutableStateOf(false) }
     var dictationSearchQuery by remember { mutableStateOf("") }
+    var showDictationSuggestions by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -565,17 +568,23 @@ private fun PlaygroundSettingsPanel(
                 onDismissRequest = {
                     showModelMenu = false
                     modelSearchQuery = ""
+                    showModelSuggestions = false
                 }
             ) {
                 OutlinedTextField(
                     value = modelSearchQuery,
-                    onValueChange = { modelSearchQuery = it },
+                    onValueChange = {
+                        modelSearchQuery = it
+                        showModelSuggestions = true
+                    },
                     placeholder = { Text("Search model...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .onFocusChanged { if (it.isFocused) showModelSuggestions = true }
                 )
                 DropdownMenuItem(
                     text = { Text("Auto (fallback chain)") },
@@ -583,34 +592,38 @@ private fun PlaygroundSettingsPanel(
                         onUpdateConfig { it.copy(selectedModel = null) }
                         showModelMenu = false
                         modelSearchQuery = ""
+                        showModelSuggestions = false
                     }
                 )
-                val q = modelSearchQuery.trim().lowercase()
-                val filteredGroups = groupedModels.filter {
-                    q.isEmpty() ||
-                        it.representative.displayName.lowercase().contains(q) ||
-                        it.representative.id.lowercase().contains(q)
-                }
-                filteredGroups.forEach { group ->
-                    val label = if (group.providerCount > 1) {
-                        "${group.representative.displayName} (${group.providerCount} providers)"
-                    } else {
-                        group.representative.displayName
+                if (showModelSuggestions || modelSearchQuery.isNotBlank()) {
+                    val q = modelSearchQuery.trim().lowercase()
+                    val filteredGroups = groupedModels.filter {
+                        q.isEmpty() ||
+                            it.representative.displayName.lowercase().contains(q) ||
+                            it.representative.id.lowercase().contains(q)
                     }
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            onUpdateConfig { it.copy(selectedModel = group.representative) }
-                            showModelMenu = false
-                            modelSearchQuery = ""
+                    filteredGroups.forEach { group ->
+                        val label = if (group.providerCount > 1) {
+                            "${group.representative.displayName} (${group.providerCount} providers)"
+                        } else {
+                            group.representative.displayName
                         }
-                    )
-                }
-                if (filteredGroups.isEmpty() && q.isNotEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("No models match \"$modelSearchQuery\"") },
-                        onClick = {}
-                    )
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                onUpdateConfig { it.copy(selectedModel = group.representative) }
+                                showModelMenu = false
+                                modelSearchQuery = ""
+                                showModelSuggestions = false
+                            }
+                        )
+                    }
+                    if (filteredGroups.isEmpty() && q.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("No models match \"$modelSearchQuery\"") },
+                            onClick = {}
+                        )
+                    }
                 }
             }
         }
@@ -636,17 +649,23 @@ private fun PlaygroundSettingsPanel(
                 onDismissRequest = {
                     showDictationMenu = false
                     dictationSearchQuery = ""
+                    showDictationSuggestions = false
                 }
             ) {
                 OutlinedTextField(
                     value = dictationSearchQuery,
-                    onValueChange = { dictationSearchQuery = it },
+                    onValueChange = {
+                        dictationSearchQuery = it
+                        showDictationSuggestions = true
+                    },
                     placeholder = { Text("Search model...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .onFocusChanged { if (it.isFocused) showDictationSuggestions = true }
                 )
                 DropdownMenuItem(
                     text = { Text("Auto (fallback chain)") },
@@ -654,34 +673,38 @@ private fun PlaygroundSettingsPanel(
                         onUpdateConfig { it.copy(dictationModel = null) }
                         showDictationMenu = false
                         dictationSearchQuery = ""
+                        showDictationSuggestions = false
                     }
                 )
-                val dq = dictationSearchQuery.trim().lowercase()
-                val filteredDictGroups = groupedModels.filter {
-                    dq.isEmpty() ||
-                        it.representative.displayName.lowercase().contains(dq) ||
-                        it.representative.id.lowercase().contains(dq)
-                }
-                filteredDictGroups.forEach { group ->
-                    val label = if (group.providerCount > 1) {
-                        "${group.representative.displayName} (${group.providerCount} providers)"
-                    } else {
-                        group.representative.displayName
+                if (showDictationSuggestions || dictationSearchQuery.isNotBlank()) {
+                    val dq = dictationSearchQuery.trim().lowercase()
+                    val filteredDictGroups = groupedModels.filter {
+                        dq.isEmpty() ||
+                            it.representative.displayName.lowercase().contains(dq) ||
+                            it.representative.id.lowercase().contains(dq)
                     }
-                    DropdownMenuItem(
-                        text = { Text(label) },
-                        onClick = {
-                            onUpdateConfig { it.copy(dictationModel = group.representative) }
-                            showDictationMenu = false
-                            dictationSearchQuery = ""
+                    filteredDictGroups.forEach { group ->
+                        val label = if (group.providerCount > 1) {
+                            "${group.representative.displayName} (${group.providerCount} providers)"
+                        } else {
+                            group.representative.displayName
                         }
-                    )
-                }
-                if (filteredDictGroups.isEmpty() && dq.isNotEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("No models match \"$dictationSearchQuery\"") },
-                        onClick = {}
-                    )
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                onUpdateConfig { it.copy(dictationModel = group.representative) }
+                                showDictationMenu = false
+                                dictationSearchQuery = ""
+                                showDictationSuggestions = false
+                            }
+                        )
+                    }
+                    if (filteredDictGroups.isEmpty() && dq.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("No models match \"$dictationSearchQuery\"") },
+                            onClick = {}
+                        )
+                    }
                 }
             }
         }

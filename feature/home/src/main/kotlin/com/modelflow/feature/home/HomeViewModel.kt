@@ -28,6 +28,7 @@ import com.modelflow.core.model.RoutingMode
 import com.modelflow.core.model.SearchProviderType
 import com.modelflow.core.model.WebSearchResponse
 import com.modelflow.core.network.ChatCompletionRequest
+import com.modelflow.core.network.DecisionProviderAdapter
 import com.modelflow.core.network.ProviderAdapterRegistry
 import com.modelflow.core.network.StreamEvent
 import com.modelflow.core.network.WebSearchClient
@@ -95,7 +96,8 @@ class HomeViewModel @Inject constructor(
     private val analyticsRepository: AnalyticsRepository,
     private val costCalculator: CostCalculator,
     private val webSearchClient: WebSearchClient,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val decisionProviderAdapter: DecisionProviderAdapter
 ) : ViewModel() {
 
     private val activeConversationId = MutableStateFlow<String?>(null)
@@ -113,11 +115,27 @@ class HomeViewModel @Inject constructor(
         sessionMessages
     ) { db, mem -> db to mem }
 
+    private val activeCatalogFlow = combine(
+        modelDao.observeAllModels(),
+        providerDao.observeProviders(),
+        credentialDao.observeAllCredentials()
+    ) { modelEntities, providers, creds ->
+        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
+        val activeProviderIds = providers.filter { provider ->
+            val pType = ProviderType.fromId(provider.type)
+            provider.isEnabled &&
+                pType != ProviderType.HAL_X &&
+                pType != ProviderType.AI_SENSE &&
+                (!pType.requiresApiKey || provider.id in activeCredProviderIds)
+        }.map { it.id }.toSet()
+        modelEntities.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    }
+
     val uiState: StateFlow<HomePlaygroundUiState> = combine(
         activeConversationId,
         chatDao.observeConversations(),
         messagesFlow,
-        modelDao.observeAllModels(),
+        activeCatalogFlow,
         configState,
         isStreamingState,
         streamingContentState,
@@ -136,7 +154,7 @@ class HomeViewModel @Inject constructor(
         val streamText = values[6] as String
         val error = values[7] as String?
 
-        val models = modelEntities.filter { it.isEnabled && it.isAvailable }.map {
+        val models = modelEntities.map {
             ModelInfo(
                 id = it.id,
                 providerId = it.providerId,
@@ -269,6 +287,17 @@ class HomeViewModel @Inject constructor(
             val perfMap = analyticsDao.observeModelPerformance().first().associateBy { it.modelId to it.providerId }
 
             val mode = if (cfg.selectedModel == null) RoutingMode.BALANCED else RoutingMode.MANUAL
+            val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
+            val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
+            val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
+                decisionProviderAdapter.adviseRouting(
+                    prompt = trimmed,
+                    hasImageAttachment = false,
+                    useHalX = useHalX,
+                    useAiSense = useAiSense
+                )
+            } else null
+
             val decision = modelRouter.selectModel(
                 prompt = trimmed,
                 mode = mode,
@@ -276,7 +305,9 @@ class HomeViewModel @Inject constructor(
                 providers = providers,
                 performanceMap = perfMap,
                 manualModelId = cfg.selectedModel?.id,
-                manualProviderId = cfg.selectedModel?.providerId
+                manualProviderId = cfg.selectedModel?.providerId,
+                overrideCategory = decisionAdvice?.category,
+                decisionNote = decisionAdvice?.summary
             )
 
             if (decision == null) {

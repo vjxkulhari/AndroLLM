@@ -121,8 +121,23 @@ class PlaygroundViewModel @Inject constructor(
     private val webSearchError = MutableStateFlow<String?>(null)
     private val results = MutableStateFlow<Map<Pair<String, String>, PlaygroundResult>>(emptyMap())
 
-    val uiState: StateFlow<PlaygroundUiState> = combine(
+    private val activeModelsFlow = combine(
         modelDao.observeAllModels(),
+        providerDao.observeProviders(),
+        credentialDao.observeAllCredentials()
+    ) { models, providers, creds ->
+        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
+        val activeProviderIds = providers.filter { provider ->
+            provider.isEnabled && (
+                !ProviderType.fromId(provider.type).requiresApiKey ||
+                    provider.id in activeCredProviderIds
+                )
+        }.map { it.id }.toSet()
+        models.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    }
+
+    val uiState: StateFlow<PlaygroundUiState> = combine(
+        activeModelsFlow,
         selectedKeys,
         settingsDataStore.settingsFlow,
         combine(isSearchingWeb, webSearchResponse, webSearchError, results) { searching, searchResp, searchErr, res ->
@@ -130,7 +145,7 @@ class PlaygroundViewModel @Inject constructor(
         }
     ) { models, selected, settings, quad ->
         PlaygroundUiState(
-            models = models.filter { it.isEnabled && it.isAvailable },
+            models = models,
             selectedKeys = selected,
             webSearchEnabled = settings.playgroundWebSearchEnabled,
             selectedSearchEngineId = settings.playgroundSearchProviderId,

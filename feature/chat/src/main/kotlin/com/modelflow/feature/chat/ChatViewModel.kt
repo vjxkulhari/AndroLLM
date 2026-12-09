@@ -27,6 +27,7 @@ import com.modelflow.core.model.RequestLog
 import com.modelflow.core.model.RequestStatus
 import com.modelflow.core.model.RoutingMode
 import com.modelflow.core.network.ChatCompletionRequest
+import com.modelflow.core.network.DecisionProviderAdapter
 import com.modelflow.core.network.ProviderAdapterRegistry
 import com.modelflow.core.network.StreamEvent
 import com.modelflow.core.routing.ModelRouter
@@ -76,7 +77,8 @@ class ChatViewModel @Inject constructor(
     private val modelRouter: ModelRouter,
     private val cooldownTracker: ProviderCooldownTracker,
     private val analyticsRepository: AnalyticsRepository,
-    private val costCalculator: CostCalculator
+    private val costCalculator: CostCalculator,
+    private val decisionProviderAdapter: DecisionProviderAdapter
 ) : ViewModel() {
 
     private val activeConversationId = MutableStateFlow<String?>(null)
@@ -98,11 +100,27 @@ class ChatViewModel @Inject constructor(
         dbMessages to memMessages
     }
 
+    private val activeCatalogFlow = combine(
+        modelDao.observeAllModels(),
+        providerDao.observeProviders(),
+        credentialDao.observeAllCredentials()
+    ) { modelEntities, providers, creds ->
+        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
+        val activeProviderIds = providers.filter { provider ->
+            val pType = ProviderType.fromId(provider.type)
+            provider.isEnabled &&
+                pType != ProviderType.HAL_X &&
+                pType != ProviderType.AI_SENSE &&
+                (!pType.requiresApiKey || provider.id in activeCredProviderIds)
+        }.map { it.id }.toSet()
+        modelEntities.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    }
+
     val uiState: StateFlow<ChatUiState> = combine(
         activeConversationId,
         chatDao.observeConversations(),
         messagesFlow,
-        modelDao.observeAllModels(),
+        activeCatalogFlow,
         selectedModelOverride,
         routingModeState,
         isStreamingState,
@@ -126,7 +144,7 @@ class ChatViewModel @Inject constructor(
         val streamText = values[7] as String
         val error = values[8] as String?
 
-        val models = modelEntities.filter { it.isEnabled && it.isAvailable }.map {
+        val models = modelEntities.map {
             ModelInfo(
                 id = it.id,
                 providerId = it.providerId,
@@ -292,14 +310,28 @@ class ChatViewModel @Inject constructor(
 
             val manualPair = selectedModelOverride.value
             val effectiveManual = manualPair ?: uiState.value.selectedModel?.let { it.id to it.providerId }
+            val mode = routingModeState.value
+            val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
+            val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
+            val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
+                decisionProviderAdapter.adviseRouting(
+                    prompt = trimmed,
+                    hasImageAttachment = false,
+                    useHalX = useHalX,
+                    useAiSense = useAiSense
+                )
+            } else null
+
             val decision = modelRouter.selectModel(
                 prompt = trimmed,
-                mode = routingModeState.value,
+                mode = mode,
                 models = models,
                 providers = providers,
                 performanceMap = perfMap,
                 manualModelId = effectiveManual?.first,
-                manualProviderId = effectiveManual?.second
+                manualProviderId = effectiveManual?.second,
+                overrideCategory = decisionAdvice?.category,
+                decisionNote = decisionAdvice?.summary
             )
 
             if (decision == null) {

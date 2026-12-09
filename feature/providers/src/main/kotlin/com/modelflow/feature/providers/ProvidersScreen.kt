@@ -61,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -185,6 +186,7 @@ fun ProvidersScreen(
                         label = { Text("Search saved providers") },
                         placeholder = { Text("OpenAI, Kilo, Parallel...") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -226,11 +228,14 @@ fun ProvidersScreen(
                         it.displayName.lowercase().contains(providerFilter) ||
                         it.id.lowercase().contains(providerFilter)
                 }
-                val filteredKeylessProviders = state.keylessProviders.filter {
+                val filteredAllKeyless = state.keylessProviders.filter {
                     providerFilter.isEmpty() ||
                         it.displayName.lowercase().contains(providerFilter) ||
                         it.id.lowercase().contains(providerFilter)
                 }
+                val decisionTypes = setOf(ProviderType.HAL_X, ProviderType.AI_SENSE)
+                val filteredKeylessProviders = filteredAllKeyless.filter { it.type !in decisionTypes }
+                val filteredDecisionProviders = filteredAllKeyless.filter { it.type in decisionTypes }
                 val filteredSearchProviders = SearchProviderType.entries.filter {
                     it.id !in state.deletedDefaultProviderIds &&
                         (providerFilter.isEmpty() ||
@@ -569,6 +574,83 @@ fun ProvidersScreen(
                     }
                 }
 
+                if (filteredDecisionProviders.isNotEmpty()) {
+                    item(key = "decisions_header") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Smart Routing & Decisions (Keyless)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.primaryText
+                        )
+                        Text(
+                            text = "Classifies prompts for Auto mode using HAL-X & AI SENSE.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText
+                        )
+                    }
+
+                    item(key = "decisions_combined_box") {
+                        LiquidGlassCard(elevated = filteredDecisionProviders.any { it.isEnabled }) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                filteredDecisionProviders.forEachIndexed { idx, provider ->
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(palette.glassBorder)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ProviderIconBadge(providerType = provider.type, size = 32.dp)
+                                            Spacer(modifier = Modifier.size(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = provider.displayName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.primaryText
+                                                )
+                                                Text(
+                                                    text = if (provider.isEnabled) "On • Active in Auto routing" else "Off",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (provider.isEnabled) ModelFlowColors.Success else palette.secondaryText
+                                                )
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { viewModel.deleteProvider(provider.id) },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Delete provider",
+                                                    tint = ModelFlowColors.Error,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Switch(
+                                                checked = provider.isEnabled,
+                                                onCheckedChange = { viewModel.toggleProviderEnabled(provider.id, it) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (filteredSearchProviders.isNotEmpty()) {
                     item(key = "web_search_header") {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -584,68 +666,86 @@ fun ProvidersScreen(
                             color = palette.secondaryText
                         )
                     }
-                }
 
-                items(filteredSearchProviders, key = { "search_${it.id}" }) { searchProvider ->
-                    val isSearchEnabled = when (searchProvider) {
-                        SearchProviderType.PARALLEL -> state.parallelSearchEnabled
-                        SearchProviderType.KEENABLE -> state.keenableSearchEnabled
-                    }
-                    LiquidGlassCard(elevated = isSearchEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accent.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Language,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.size(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = searchProvider.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.primaryText
-                                    )
-                                    Text(
-                                        text = if (isSearchEnabled) "On • Keyless search" else "Off",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSearchEnabled) ModelFlowColors.Success else palette.secondaryText
-                                    )
-                                }
+                    item(key = "web_search_combined_box") {
+                        val anySearchEnabled = filteredSearchProviders.any { sp ->
+                            when (sp) {
+                                SearchProviderType.PARALLEL -> state.parallelSearchEnabled
+                                SearchProviderType.KEENABLE -> state.keenableSearchEnabled
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { viewModel.deleteSearchProvider(searchProvider) },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Delete search provider",
-                                        tint = ModelFlowColors.Error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                        }
+                        LiquidGlassCard(elevated = anySearchEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                filteredSearchProviders.forEachIndexed { idx, searchProvider ->
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(palette.glassBorder)
+                                        )
+                                    }
+                                    val isSearchEnabled = when (searchProvider) {
+                                        SearchProviderType.PARALLEL -> state.parallelSearchEnabled
+                                        SearchProviderType.KEENABLE -> state.keenableSearchEnabled
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Language,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.size(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = searchProvider.displayName,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = palette.primaryText
+                                                )
+                                                Text(
+                                                    text = if (isSearchEnabled) "On • Keyless search" else "Off",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (isSearchEnabled) ModelFlowColors.Success else palette.secondaryText
+                                                )
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { viewModel.deleteSearchProvider(searchProvider) },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Delete,
+                                                    contentDescription = "Delete search provider",
+                                                    tint = ModelFlowColors.Error,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Switch(
+                                                checked = isSearchEnabled,
+                                                onCheckedChange = { viewModel.toggleSearchProvider(searchProvider, it) }
+                                            )
+                                        }
+                                    }
                                 }
-                                Switch(
-                                    checked = isSearchEnabled,
-                                    onCheckedChange = { viewModel.toggleSearchProvider(searchProvider, it) }
-                                )
                             }
                         }
                     }
@@ -684,6 +784,7 @@ private fun AddProviderDialog(
     val palette = LocalLiquidGlassPalette.current
     var selectedType by remember { mutableStateOf<ProviderType?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var showProviderList by remember { mutableStateOf(false) }
     var isPickingProvider by remember { mutableStateOf(true) }
     var alias by remember { mutableStateOf("") }
     var rawKey by remember { mutableStateOf("") }
@@ -700,50 +801,58 @@ private fun AddProviderDialog(
                 if (isPickingProvider || selectedType == null) {
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        onValueChange = {
+                            searchQuery = it
+                            showProviderList = true
+                        },
                         label = { Text("Search a provider") },
-                        placeholder = { Text("OpenAI, Gemini, Kilo, OVH...") },
+                        placeholder = { Text("Tap to search (OpenAI, Gemini, Kilo...)") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    val q = searchQuery.trim().lowercase()
-                    val filtered = ProviderType.entries
-                        .filter { it.requiresApiKey }
-                        .filter { type ->
-                            q.isEmpty() ||
-                                type.displayName.lowercase().contains(q) ||
-                                type.id.lowercase().contains(q)
-                        }
-
-                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        filtered.forEach { type ->
-                            ProviderPickerRow(
-                                type = type,
-                                selected = selectedType == type,
-                                badgeText = "API key",
-                                onClick = {
-                                    selectedType = type
-                                    alias = "${type.displayName} Key"
-                                    customUrl = type.defaultBaseUrl
-                                    isPickingProvider = false
-                                }
-                            )
-                        }
-                        if (filtered.isEmpty()) {
-                            Text(
-                                text = "No providers match \"$searchQuery\"",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.secondaryText,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
+                            .onFocusChanged { if (it.isFocused) showProviderList = true }
+                    )
+
+                    if (showProviderList || searchQuery.isNotBlank()) {
+                        val q = searchQuery.trim().lowercase()
+                        val filtered = ProviderType.entries
+                            .filter { type ->
+                                q.isEmpty() ||
+                                    type.displayName.lowercase().contains(q) ||
+                                    type.id.lowercase().contains(q)
+                            }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filtered.forEach { type ->
+                                ProviderPickerRow(
+                                    type = type,
+                                    selected = selectedType == type,
+                                    badgeText = if (type.requiresApiKey) "API key" else "No key needed (Default)",
+                                    onClick = {
+                                        selectedType = type
+                                        alias = if (type.requiresApiKey) "${type.displayName} Key" else "${type.displayName} (Keyless)"
+                                        customUrl = type.defaultBaseUrl
+                                        isPickingProvider = false
+                                        showProviderList = false
+                                    }
+                                )
+                            }
+                            if (filtered.isEmpty()) {
+                                Text(
+                                    text = "No providers match \"$searchQuery\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.secondaryText,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            }
                         }
                     }
                 } else {

@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -478,11 +479,13 @@ fun ChatScreen(
                             }
 
                             var chatModelSearch by remember { mutableStateOf("") }
+                            var showChatModelSuggestions by remember { mutableStateOf(false) }
                             DropdownMenu(
                                 expanded = showModelMenu,
                                 onDismissRequest = {
                                     showModelMenu = false
                                     chatModelSearch = ""
+                                    showChatModelSuggestions = false
                                 }
                             ) {
                                 if (state.groupedModels.isEmpty()) {
@@ -493,34 +496,42 @@ fun ChatScreen(
                                 } else {
                                     OutlinedTextField(
                                         value = chatModelSearch,
-                                        onValueChange = { chatModelSearch = it },
+                                        onValueChange = {
+                                            chatModelSearch = it
+                                            showChatModelSuggestions = true
+                                        },
                                         placeholder = { Text("Search model...") },
                                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        shape = RoundedCornerShape(16.dp),
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .onFocusChanged { if (it.isFocused) showChatModelSuggestions = true }
                                     )
-                                    val cq = chatModelSearch.trim().lowercase()
-                                    val filteredChatModels = state.groupedModels.filter {
-                                        cq.isEmpty() ||
-                                            it.representative.displayName.lowercase().contains(cq) ||
-                                            it.representative.id.lowercase().contains(cq)
-                                    }
-                                    filteredChatModels.forEach { group ->
-                                        val label = if (group.providerCount > 1) {
-                                            "${group.representative.displayName} (${group.providerCount} providers)"
-                                        } else {
-                                            group.representative.displayName
+                                    if (showChatModelSuggestions || chatModelSearch.isNotBlank()) {
+                                        val cq = chatModelSearch.trim().lowercase()
+                                        val filteredChatModels = state.groupedModels.filter {
+                                            cq.isEmpty() ||
+                                                it.representative.displayName.lowercase().contains(cq) ||
+                                                it.representative.id.lowercase().contains(cq)
                                         }
-                                        DropdownMenuItem(
-                                            text = { Text(label) },
-                                            onClick = {
-                                                viewModel.selectManualModel(group.representative)
-                                                showModelMenu = false
-                                                chatModelSearch = ""
+                                        filteredChatModels.forEach { group ->
+                                            val label = if (group.providerCount > 1) {
+                                                "${group.representative.displayName} (${group.providerCount} providers)"
+                                            } else {
+                                                group.representative.displayName
                                             }
-                                        )
+                                            DropdownMenuItem(
+                                                text = { Text(label) },
+                                                onClick = {
+                                                    viewModel.selectManualModel(group.representative)
+                                                    showModelMenu = false
+                                                    chatModelSearch = ""
+                                                    showChatModelSuggestions = false
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

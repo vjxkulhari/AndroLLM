@@ -144,13 +144,22 @@ class ProvidersViewModel @Inject constructor(
                         type = type.id,
                         displayName = type.displayName,
                         baseUrl = type.defaultBaseUrl,
-                        isEnabled = type.requiresApiKey,
+                        isEnabled = true,
                         connectionStatus = ConnectionStatus.DISCONNECTED.name,
                         availableModelsCount = 0,
                         lastSuccessfulRequestAt = null
                     )
                 }
             providerDao.insertProvidersIfAbsent(defaults)
+
+            ProviderType.entries
+                .filter { !it.requiresApiKey && it.id !in deletedIds }
+                .forEach { type ->
+                    val provider = providerDao.getProvider(type.id)
+                    if (provider?.isEnabled == true && modelDao.getModelsForProvider(type.id).isEmpty()) {
+                        testAndDiscoverModels(type.id)
+                    }
+                }
         }
     }
 
@@ -214,6 +223,31 @@ class ProvidersViewModel @Inject constructor(
             val cleanBaseUrl = customBaseUrl?.trim()?.takeIf { it.isNotEmpty() }
             if (cleanBaseUrl != null && !cleanBaseUrl.startsWith("https://", ignoreCase = true)) {
                 statusMessage.value = "Custom base URL must use HTTPS."
+                return@launch
+            }
+
+            if (providerDao.getProvider(providerId) == null) {
+                providerDao.upsertProvider(
+                    ProviderEntity(
+                        id = providerType.id,
+                        type = providerType.id,
+                        displayName = providerType.displayName,
+                        baseUrl = cleanBaseUrl ?: providerType.defaultBaseUrl,
+                        isEnabled = true,
+                        connectionStatus = ConnectionStatus.DISCONNECTED.name,
+                        availableModelsCount = 0,
+                        lastSuccessfulRequestAt = null
+                    )
+                )
+            } else {
+                providerDao.setProviderEnabled(providerId, true)
+            }
+            settingsDataStore.updateSettings {
+                it.copy(deletedDefaultProviderIds = it.deletedDefaultProviderIds - providerId)
+            }
+
+            if (!providerType.requiresApiKey && trimmedKey.isEmpty()) {
+                testAndDiscoverModels(providerId)
                 return@launch
             }
 

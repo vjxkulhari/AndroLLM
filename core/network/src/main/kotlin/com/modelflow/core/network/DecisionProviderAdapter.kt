@@ -4,11 +4,13 @@ import com.modelflow.core.model.ErrorCategory
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderType
+import com.modelflow.core.model.TaskCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -25,6 +27,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * Pre-routing decision advice produced by HAL-X / AI SENSE for smart Auto routing.
+ */
+data class DecisionAdvice(
+    val category: TaskCategory,
+    val summary: String
+)
+
+/**
  * Adapter for keyless decision APIs: HAL-X (`api.hal-x.ai/v1/decide`)
  * and AI SENSE (`aisenseapi.com/services/v1/decide`).
  */
@@ -35,6 +45,79 @@ class DecisionProviderAdapter @Inject constructor(
 ) : AiProviderAdapter {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * Classifies user prompt via enabled keyless decision engines (HAL-X / AI SENSE)
+     * with a short timeout so Auto routing picks the best specialist model without delay.
+     */
+    suspend fun adviseRouting(
+        prompt: String,
+        hasImageAttachment: Boolean,
+        useHalX: Boolean,
+        useAiSense: Boolean
+    ): DecisionAdvice? {
+        if (hasImageAttachment || (!useHalX && !useAiSense)) return null
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return null
+
+        return withTimeoutOrNull(1500L) {
+            withContext(Dispatchers.IO) {
+                if (useHalX) {
+                    val halXAdvice = runCatching {
+                        val raw = executeHalX(
+                            endpoint = "${ProviderType.HAL_X.defaultBaseUrl.trimEnd('/')}/decide",
+                            apiKey = "",
+                            text = trimmed.take(1500),
+                            options = listOf("coding", "math", "reasoning", "creative", "translation", "summarization", "general")
+                        )
+                        val ans = json.parseToJsonElement(raw).jsonObject["answers"]
+                            ?.jsonObject?.get("decision")?.jsonObject
+                        val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
+                        val category = when (choice.lowercase()) {
+                            "coding" -> TaskCategory.CODING
+                            "math" -> TaskCategory.MATHEMATICS
+                            "reasoning" -> TaskCategory.REASONING
+                            "creative" -> TaskCategory.CREATIVE_WRITING
+                            "translation" -> TaskCategory.TRANSLATION
+                            "summarization" -> TaskCategory.SUMMARIZATION
+                            else -> TaskCategory.GENERAL
+                        }
+                        val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                        DecisionAdvice(
+                            category = category,
+                            summary = "HAL-X: ${category.displayName}$pct"
+                        )
+                    }.getOrNull()
+                    if (halXAdvice != null) return@withContext halXAdvice
+                }
+
+                if (useAiSense) {
+                    return@withContext runCatching {
+                        val raw = executeAiSense(
+                            endpoint = "${ProviderType.AI_SENSE.defaultBaseUrl.trimEnd('/')}/decide",
+                            promptText = trimmed
+                        )
+                        val ans = json.parseToJsonElement(raw).jsonObject["answers"]
+                            ?.jsonObject?.get("decision")?.jsonObject
+                        val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
+                        val category = when (choice.lowercase()) {
+                            "coding" -> TaskCategory.CODING
+                            "qa" -> TaskCategory.REASONING
+                            else -> TaskCategory.GENERAL
+                        }
+                        val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                        DecisionAdvice(
+                            category = category,
+                            summary = "AI SENSE: ${category.displayName}$pct"
+                        )
+                    }.getOrNull()
+                }
+                null
+            }
+        }
+    }
 
     override fun supports(providerType: ProviderType): Boolean =
         providerType == ProviderType.HAL_X || providerType == ProviderType.AI_SENSE

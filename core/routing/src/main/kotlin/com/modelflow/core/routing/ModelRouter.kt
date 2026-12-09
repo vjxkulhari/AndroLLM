@@ -25,10 +25,12 @@ class ModelRouter @Inject constructor(
         manualModelId: String? = null,
         manualProviderId: String? = null,
         hasImageAttachment: Boolean = false,
-        weights: RoutingWeights = RoutingWeights()
+        weights: RoutingWeights = RoutingWeights(),
+        overrideCategory: TaskCategory? = null,
+        decisionNote: String? = null
     ): RoutingDecision? {
         val providerById = providers.associateBy { it.id }
-        val taskCategory = classifier.classify(prompt, hasImageAttachment, prompt.length / 4)
+        val taskCategory = overrideCategory ?: classifier.classify(prompt, hasImageAttachment, prompt.length / 4)
 
         val eligible = models.filter { model ->
             val provider = providerById[model.providerId] ?: return@filter false
@@ -99,11 +101,12 @@ class ModelRouter @Inject constructor(
             remaining.filter { it.first.providerId == bestModel.providerId }
         val fallbacks = prioritizedFallbacks.take(6).map { it.first to providerById.getValue(it.first.providerId) }
 
+        val categoryTag = if (!decisionNote.isNullOrBlank()) decisionNote else taskCategory.displayName
         val reason = when (mode) {
             RoutingMode.FASTEST -> "Fastest mode: selected ${bestModel.displayName} for lowest predicted latency."
             RoutingMode.ECONOMICAL -> "Economical mode: selected ${bestModel.displayName} for lowest estimated cost."
-            RoutingMode.SMART -> "Smart mode (${taskCategory.displayName}): matched ${bestModel.displayName} capabilities."
-            RoutingMode.BALANCED -> "Balanced mode (${taskCategory.displayName}): optimal speed, cost, and capability score."
+            RoutingMode.SMART -> "Smart mode ($categoryTag): matched ${bestModel.displayName} capabilities."
+            RoutingMode.BALANCED -> "Balanced mode ($categoryTag): optimal speed, cost, and capability score."
             RoutingMode.MANUAL -> "Fallback to ${bestModel.displayName} (${bestProvider.displayName})."
         }
 
