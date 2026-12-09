@@ -1,8 +1,12 @@
-# ModelFlow
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.jpg" width="110" alt="AndroLLM App Icon" />
+</p>
+
+# AndroLLM
 
 **One Workspace. Every AI Model. Complete Control.**
 
-ModelFlow is a native Android application built with **Kotlin**, **Jetpack Compose**, **Material 3 + Liquid Glass**, **Hilt**, **Room**, **OkHttp SSE**, and **Android Keystore** encryption. It lets users bring their own API keys (BYOK) across multiple AI providers, chat with real-time streaming, route prompts intelligently, compare models in a Playground, and monitor token usage and estimated costs.
+AndroLLM is a native Android application built with **Kotlin**, **Jetpack Compose**, **Material 3 + Liquid Glass**, **Hilt**, **Room**, **OkHttp SSE**, and **Android Keystore** encryption. It lets users bring their own API keys (BYOK) or use built-in keyless AI, decision, and web search providers across a unified workspace.
 
 ## Supported Providers
 - OpenAI (`https://api.openai.com/v1/`)
