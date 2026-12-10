@@ -74,6 +74,10 @@ class OpenAiCompatibleAdapter @Inject constructor(
                 val body = response.body?.string().orEmpty()
                 val root = json.parseToJsonElement(body).jsonObject
                 val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                val isKiloGateway = providerId == ProviderType.KILO_GATEWAY.id ||
+                    normalizedBase.contains("kilo.ai", ignoreCase = true)
+                val isOvhAi = providerId == ProviderType.OVH_AI.id ||
+                    normalizedBase.contains("ovh.net", ignoreCase = true)
                 data.mapNotNull { elem ->
                     val obj = elem.jsonObject
                     val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
@@ -84,9 +88,19 @@ class OpenAiCompatibleAdapter @Inject constructor(
                         return@mapNotNull null
                     }
                     val lower = id.lowercase()
-                    val modelType = obj["type"]?.jsonPrimitive?.content?.lowercase()
-                    if (modelType in NON_CHAT_OBJECT_TYPES || isNonChatOrUselessModel(id)) {
-                        return@mapNotNull null
+                    when {
+                        isKiloGateway -> {
+                            if (lower !in ALLOWED_KILO_MODEL_IDS) return@mapNotNull null
+                        }
+                        isOvhAi -> {
+                            if (lower !in ALLOWED_OVH_MODEL_IDS) return@mapNotNull null
+                        }
+                        else -> {
+                            val modelType = obj["type"]?.jsonPrimitive?.content?.lowercase()
+                            if (modelType in NON_CHAT_OBJECT_TYPES || isNonChatOrUselessModel(id)) {
+                                return@mapNotNull null
+                            }
+                        }
                     }
                     ModelInfo(
                         id = id,
@@ -245,6 +259,29 @@ class OpenAiCompatibleAdapter @Inject constructor(
     }
 
     companion object {
+        private val ALLOWED_KILO_MODEL_IDS = setOf(
+            "kilo-auto/free",
+            "baidu/ernie-5.5-flash-preview:free",
+            "liquid/lfm-3-1.7b:free",
+            "particle-ai/particle-1:free",
+            "recursive/flint-v1.0:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "openrouter/free",
+            "reflection/beam-free",
+            "stealth/glyph-cluster"
+        )
+
+        private val ALLOWED_OVH_MODEL_IDS = setOf(
+            "olala-v1.0-mini-7a1b",
+            "olala-v1.0-summarise",
+            "olala-v1.0-translate",
+            "qwen3guard-gen-0.6b",
+            "qwen3guard-gen-8b"
+        )
+
         private val NON_CHAT_OBJECT_TYPES = setOf(
             "embedding",
             "embeddings",

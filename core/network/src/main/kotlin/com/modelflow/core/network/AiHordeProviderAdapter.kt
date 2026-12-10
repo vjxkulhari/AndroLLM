@@ -63,6 +63,7 @@ class AiHordeProviderAdapter @Inject constructor(
                 arr.mapNotNull { elem ->
                     val obj = elem.jsonObject
                     val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                    if (name.trim().lowercase() !in ALLOWED_HORDE_MODEL_IDS) return@mapNotNull null
                     val count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0
                     if (count <= 0) return@mapNotNull null
                     ModelInfo(
@@ -160,5 +161,13 @@ class AiHordeProviderAdapter @Inject constructor(
 
     companion object {
         private const val ANONYMOUS_KEY = "0000000000"
+        private val ALLOWED_HORDE_MODEL_IDS = setOf(
+            "koboldcpp/qwen3-1.7b",
+            "koboldcpp/llama-3.2-3b-instruct",
+            "aphrodite/thedrummer/skyfall-31b-v4.2",
+            "glm-steam-320b-a18b-v2-3.14bpw-h6-sc-exl3",
+            "koboldcpp/apertus-v1.5-8b",
+            "koboldcpp/qwen3-vl-8b-instruct-q4_k_s"
+        )
     }
 }

@@ -192,7 +192,11 @@ class ProvidersViewModel @Inject constructor(
                 .filter { !it.requiresApiKey && it.id !in deletedIds }
                 .forEach { type ->
                     val provider = providerDao.getProvider(type.id)
-                    if (provider?.isEnabled == true && modelDao.getModelsForProvider(type.id).isEmpty()) {
+                    val existing = modelDao.getModelsForProvider(type.id)
+                    val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
+                        (type == ProviderType.AI_HORDE && existing.size > 6) ||
+                        (type == ProviderType.OVH_AI && existing.size > 5)
+                    if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
                         testAndDiscoverModels(type.id)
                     }
                 }
