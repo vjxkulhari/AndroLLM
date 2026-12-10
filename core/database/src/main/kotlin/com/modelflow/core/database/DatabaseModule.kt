@@ -28,7 +28,7 @@ object DatabaseModule {
             context,
             ModelFlowDatabase::class.java,
             "modelflow.db"
-        ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_1_2).build()
     }
 
     @Provides fun provideProviderDao(db: ModelFlowDatabase): ProviderDao = db.providerDao()

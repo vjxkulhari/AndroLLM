@@ -4,7 +4,9 @@ enum class RoutingMode(val displayName: String, val description: String) {
     MANUAL("Manual", "Use your explicitly selected provider and model"),
     FASTEST("Fastest", "Select the eligible model with lowest predicted latency"),
     SMART("Smart", "Analyze prompt task category and match the best model"),
+    FREE_ONLY("Free Only", "Select only verified zero-cost models; never fall back to paid"),
     ECONOMICAL("Economical", "Select the eligible model with lowest estimated cost"),
+    RELIABLE("Reliable", "Prioritize models with the highest historical success rate"),
     BALANCED("Balanced", "Balance quality, speed, cost, and reliability")
 }
 

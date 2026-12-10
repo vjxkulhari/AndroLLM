@@ -348,7 +348,7 @@ fun ChatScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "ModelFlow routes your prompt to the best connected model automatically.",
+                                    text = "AndroLLM routes your prompt to the best connected model automatically.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.secondaryText
                                 )

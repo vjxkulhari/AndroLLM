@@ -335,8 +335,35 @@ class ChatViewModel @Inject constructor(
             )
 
             if (decision == null) {
-                errorBannerState.value = "No connected & enabled AI model available. Connect a provider first."
+                errorBannerState.value = if (mode == RoutingMode.FREE_ONLY) {
+                    "No verified free model available. Enable a free provider or switch routing mode."
+                } else {
+                    "No connected & enabled AI model available. Connect a provider first."
+                }
                 return@launch
+            }
+
+            val budget = settingsDataStore.budgetFlow.first()
+            if (budget.hardLimitEnabled && !decision.selectedModel.isVerifiedFree(decision.selectedProvider.type)) {
+                val nowMs = System.currentTimeMillis()
+                val dayStart = nowMs - 24L * 60L * 60L * 1000L
+                val monthStart = nowMs - 30L * 24L * 60L * 60L * 1000L
+                val dailyLimit = budget.dailyBudgetUsd
+                val monthlyLimit = budget.monthlyBudgetUsd
+                if (dailyLimit != null) {
+                    val dailySpent = analyticsDao.observeLogsSince(dayStart).first().sumOf { it.estimatedCostUsd ?: 0.0 }
+                    if (dailySpent >= dailyLimit) {
+                        errorBannerState.value = "Daily spending limit (\$$dailyLimit) reached. Switch to Free Only mode or update your budget."
+                        return@launch
+                    }
+                }
+                if (monthlyLimit != null) {
+                    val monthlySpent = analyticsDao.observeLogsSince(monthStart).first().sumOf { it.estimatedCostUsd ?: 0.0 }
+                    if (monthlySpent >= monthlyLimit) {
+                        errorBannerState.value = "Monthly spending limit (\$$monthlyLimit) reached. Switch to Free Only mode or update your budget."
+                        return@launch
+                    }
+                }
             }
 
             val now = System.currentTimeMillis()

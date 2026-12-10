@@ -60,32 +60,32 @@ class SettingsDataStore @Inject constructor(
         val SHOW_INR = booleanPreferencesKey("show_inr")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
-        AppSettings(
-            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
-            glassIntensity = prefs[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
-            animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
-            hapticFeedbackEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-            defaultRoutingMode = prefs[Keys.DEFAULT_ROUTING_MODE]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.SMART,
-            temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
-            topP = prefs[Keys.TOP_P] ?: 1.0f,
-            maxOutputTokens = prefs[Keys.MAX_OUTPUT_TOKENS] ?: 4096,
-            defaultSystemPrompt = prefs[Keys.DEFAULT_SYSTEM_PROMPT] ?: "",
-            streamingEnabled = prefs[Keys.STREAMING_ENABLED] ?: true,
-            autoFallbackEnabled = prefs[Keys.AUTO_FALLBACK_ENABLED] ?: true,
-            requestTimeoutSeconds = prefs[Keys.REQUEST_TIMEOUT_SECONDS] ?: 60,
-            privacyModeEnabled = prefs[Keys.PRIVACY_MODE] ?: false,
-            blockScreenshots = prefs[Keys.BLOCK_SCREENSHOTS] ?: false,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-            playgroundWebSearchEnabled = prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
-            playgroundSearchProviderId = prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
-                ?.takeUnless { it == "none" } ?: "auto",
-            parallelSearchEnabled = prefs[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
-            keenableSearchEnabled = prefs[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
-            deletedDefaultProviderIds = prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
-        )
-    }
+    val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { it.toAppSettings() }
+
+    private fun Preferences.toAppSettings(): AppSettings = AppSettings(
+        themeMode = this[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+        glassIntensity = this[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
+        animationsEnabled = this[Keys.ANIMATIONS_ENABLED] ?: true,
+        hapticFeedbackEnabled = this[Keys.HAPTICS_ENABLED] ?: true,
+        defaultRoutingMode = this[Keys.DEFAULT_ROUTING_MODE]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.SMART,
+        temperature = this[Keys.TEMPERATURE] ?: 0.7f,
+        topP = this[Keys.TOP_P] ?: 1.0f,
+        maxOutputTokens = this[Keys.MAX_OUTPUT_TOKENS] ?: 4096,
+        defaultSystemPrompt = this[Keys.DEFAULT_SYSTEM_PROMPT] ?: "",
+        streamingEnabled = this[Keys.STREAMING_ENABLED] ?: true,
+        autoFallbackEnabled = this[Keys.AUTO_FALLBACK_ENABLED] ?: true,
+        requestTimeoutSeconds = this[Keys.REQUEST_TIMEOUT_SECONDS] ?: 60,
+        privacyModeEnabled = this[Keys.PRIVACY_MODE] ?: false,
+        blockScreenshots = this[Keys.BLOCK_SCREENSHOTS] ?: false,
+        biometricLockEnabled = this[Keys.BIOMETRIC_LOCK] ?: false,
+        onboardingCompleted = this[Keys.ONBOARDING_COMPLETED] ?: false,
+        playgroundWebSearchEnabled = this[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
+        playgroundSearchProviderId = this[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
+            ?.takeUnless { it == "none" } ?: "auto",
+        parallelSearchEnabled = this[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
+        keenableSearchEnabled = this[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
+        deletedDefaultProviderIds = this[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
+    )
 
     val budgetFlow: Flow<BudgetConfig> = context.settingsDataStore.data.map { prefs ->
         BudgetConfig(
@@ -101,30 +101,7 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         context.settingsDataStore.edit { prefs ->
-            val current = AppSettings(
-                themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
-                glassIntensity = prefs[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
-                animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
-                hapticFeedbackEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-                defaultRoutingMode = prefs[Keys.DEFAULT_ROUTING_MODE]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.SMART,
-                temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
-                topP = prefs[Keys.TOP_P] ?: 1.0f,
-                maxOutputTokens = prefs[Keys.MAX_OUTPUT_TOKENS] ?: 4096,
-                defaultSystemPrompt = prefs[Keys.DEFAULT_SYSTEM_PROMPT] ?: "",
-                streamingEnabled = prefs[Keys.STREAMING_ENABLED] ?: true,
-                autoFallbackEnabled = prefs[Keys.AUTO_FALLBACK_ENABLED] ?: true,
-                requestTimeoutSeconds = prefs[Keys.REQUEST_TIMEOUT_SECONDS] ?: 60,
-                privacyModeEnabled = prefs[Keys.PRIVACY_MODE] ?: false,
-                blockScreenshots = prefs[Keys.BLOCK_SCREENSHOTS] ?: false,
-                biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-                onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
-                playgroundWebSearchEnabled = prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
-                playgroundSearchProviderId = prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
-                    ?.takeUnless { it == "none" } ?: "auto",
-                parallelSearchEnabled = prefs[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
-                keenableSearchEnabled = prefs[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
-                deletedDefaultProviderIds = prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
-            )
+            val current = prefs.toAppSettings()
             val updated = transform(current)
             prefs[Keys.THEME_MODE] = updated.themeMode.name
             prefs[Keys.GLASS_INTENSITY] = updated.glassIntensity.name

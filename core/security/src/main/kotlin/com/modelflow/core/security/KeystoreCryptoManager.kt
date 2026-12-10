@@ -32,7 +32,11 @@ class KeystoreCryptoManager @Inject constructor() {
 
     fun decrypt(encodedPayload: String): String {
         val combined = Base64.decode(encodedPayload, Base64.NO_WRAP)
-        val ivSize = combined[0].toInt()
+        require(combined.isNotEmpty()) { "Encrypted payload is empty." }
+        val ivSize = combined[0].toInt() and 0xFF
+        require(ivSize in 12..16 && combined.size > 1 + ivSize) {
+            "Malformed encrypted payload."
+        }
         val iv = combined.copyOfRange(1, 1 + ivSize)
         val ciphertext = combined.copyOfRange(1 + ivSize, combined.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -76,6 +80,13 @@ class KeystoreCryptoManager @Inject constructor() {
             return input
                 .replace(Regex("(sk-[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
                 .replace(Regex("(AIza[A-Za-z0-9_-]{10,})"), "[REDACTED_KEY]")
+                .replace(Regex("(gsk_[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
+                .replace(Regex("(fm_[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
+                .replace(Regex("(nvapi-[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
+                .replace(Regex("(hf_[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
+                .replace(Regex("(xai-[A-Za-z0-9_-]{8,})"), "[REDACTED_KEY]")
+                .replace(Regex("(AQ\\.[A-Za-z0-9_-]{10,})"), "[REDACTED_KEY]")
+                .replace(Regex("([?&]key=)[^&\\s]+"), "$1[REDACTED]")
                 .replace(Regex("(Bearer\\s+)[A-Za-z0-9._-]+"), "$1[REDACTED]")
         }
     }

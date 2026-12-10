@@ -93,4 +93,58 @@ class ModelRouterTest {
         assertNotNull(decision)
         assertEquals("openai", decision!!.selectedProvider.id)
     }
+
+    @Test
+    fun `free only mode never selects or falls back to paid or unknown models`() {
+        val mixedProviders = providers + ProviderInfo(
+            "kilo_gateway",
+            ProviderType.KILO_GATEWAY,
+            "Kilo Gateway (Free)",
+            "https://ai-gateway.kilo.ai/api/v1/",
+            true,
+            ConnectionStatus.CONNECTED,
+            1
+        )
+        val mixedModels = models + listOf(
+            ModelInfo(
+                id = "unknown-price-model",
+                providerId = "openai",
+                displayName = "Unknown Price",
+                inputPricePerMillionUsd = null,
+                outputPricePerMillionUsd = null
+            ),
+            ModelInfo(
+                id = "kilo-auto/free",
+                providerId = "kilo_gateway",
+                displayName = "Kilo Auto Free"
+            )
+        )
+        val decision = router.selectModel(
+            prompt = "Hello",
+            mode = RoutingMode.FREE_ONLY,
+            models = mixedModels,
+            providers = mixedProviders,
+            performanceMap = emptyMap()
+        )
+        assertNotNull(decision)
+        assertEquals("kilo-auto/free", decision!!.selectedModel.id)
+        assertTrue(decision.fallbackCandidates.isEmpty())
+    }
+
+    @Test
+    fun `reliable mode selects model with highest success rate`() {
+        val perf = mapOf(
+            ("gpt-4o" to "openai") to ModelPerformanceEntity("gpt-4o", "openai", 10, 10, 1500.0, 300.0, 50.0, 0L),
+            ("llama-3.1-8b-instant" to "groq") to ModelPerformanceEntity("llama-3.1-8b-instant", "groq", 10, 4, 300.0, 100.0, 180.0, 0L)
+        )
+        val decision = router.selectModel(
+            prompt = "Hello",
+            mode = RoutingMode.RELIABLE,
+            models = models,
+            providers = providers,
+            performanceMap = perf
+        )
+        assertNotNull(decision)
+        assertEquals("gpt-4o", decision!!.selectedModel.id)
+    }
 }

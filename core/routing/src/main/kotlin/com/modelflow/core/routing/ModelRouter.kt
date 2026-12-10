@@ -4,6 +4,7 @@ import com.modelflow.core.database.ModelPerformanceEntity
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderInfo
+import com.modelflow.core.model.ProviderType
 import com.modelflow.core.model.RoutingDecision
 import com.modelflow.core.model.RoutingMode
 import com.modelflow.core.model.RoutingWeights
@@ -71,17 +72,28 @@ class ModelRouter @Inject constructor(
         }
 
         val autoCandidates = eligible.filter { !it.isExcludedFromAuto }.ifEmpty { eligible }
+        val modeCandidates = if (mode == RoutingMode.FREE_ONLY) {
+            autoCandidates.filter { model ->
+                val p = providerById[model.providerId] ?: return@filter false
+                model.isVerifiedFree(p.type)
+            }
+        } else {
+            autoCandidates
+        }
+        if (modeCandidates.isEmpty()) return null
 
-        val scored = autoCandidates.map { model ->
+        val scored = modeCandidates.map { model ->
             val perf = performanceMap[model.id to model.providerId]
             val speedScore = computeSpeedScore(perf)
-            val costScore = computeCostScore(model)
+            val costScore = computeCostScore(model, providerById[model.providerId]?.type)
             val capabilityScore = computeCapabilityScore(model, taskCategory)
             val reliabilityScore = computeReliabilityScore(perf)
 
             val totalScore = when (mode) {
                 RoutingMode.FASTEST -> speedScore * 0.75 + reliabilityScore * 0.25
+                RoutingMode.FREE_ONLY -> capabilityScore * 0.45 + speedScore * 0.30 + reliabilityScore * 0.25
                 RoutingMode.ECONOMICAL -> costScore * 0.75 + reliabilityScore * 0.25
+                RoutingMode.RELIABLE -> reliabilityScore * 0.70 + speedScore * 0.20 + capabilityScore * 0.10
                 RoutingMode.SMART -> capabilityScore * 0.65 + reliabilityScore * 0.20 + speedScore * 0.15
                 RoutingMode.BALANCED, RoutingMode.MANUAL -> {
                     speedScore * weights.speedWeight +
@@ -104,7 +116,9 @@ class ModelRouter @Inject constructor(
         val categoryTag = if (!decisionNote.isNullOrBlank()) decisionNote else taskCategory.displayName
         val reason = when (mode) {
             RoutingMode.FASTEST -> "Fastest mode: selected ${bestModel.displayName} for lowest predicted latency."
+            RoutingMode.FREE_ONLY -> "Free Only mode: selected verified zero-cost model ${bestModel.displayName}."
             RoutingMode.ECONOMICAL -> "Economical mode: selected ${bestModel.displayName} for lowest estimated cost."
+            RoutingMode.RELIABLE -> "Reliable mode: selected ${bestModel.displayName} for highest historical success rate."
             RoutingMode.SMART -> "Smart mode ($categoryTag): matched ${bestModel.displayName} capabilities."
             RoutingMode.BALANCED -> "Balanced mode ($categoryTag): optimal speed, cost, and capability score."
             RoutingMode.MANUAL -> "Fallback to ${bestModel.displayName} (${bestProvider.displayName})."
@@ -126,12 +140,14 @@ class ModelRouter @Inject constructor(
         return (1.0 - (latency / 10_000.0)).coerceIn(0.05, 1.0)
     }
 
-    private fun computeCostScore(model: ModelInfo): Double {
+    private fun computeCostScore(model: ModelInfo, providerType: ProviderType?): Double {
+        if (providerType != null && model.isVerifiedFree(providerType)) return 1.0
         val input = model.inputPricePerMillionUsd
         val output = model.outputPricePerMillionUsd
-        if (input == null || output == null) return 0.5
+        // Never assume unknown-price models are free
+        if (input == null || output == null) return 0.35
         val blended = (input + output) / 2.0
-        return (1.0 - (blended / 30.0)).coerceIn(0.05, 1.0)
+        return (1.0 - (blended / 30.0)).coerceIn(0.05, 0.99)
     }
 
     private fun computeCapabilityScore(model: ModelInfo, category: TaskCategory): Double {

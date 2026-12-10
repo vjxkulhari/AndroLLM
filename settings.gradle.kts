@@ -20,7 +20,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ModelFlow"
+rootProject.name = "AndroLLM"
 
 include(":app")
 include(":core:model")

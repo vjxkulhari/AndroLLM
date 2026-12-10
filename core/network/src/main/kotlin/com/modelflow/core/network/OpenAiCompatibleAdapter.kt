@@ -102,11 +102,21 @@ class OpenAiCompatibleAdapter @Inject constructor(
                             }
                         }
                     }
+                    val contextLen = obj["context_length"]?.jsonPrimitive?.content?.toIntOrNull()
+                        ?: obj["max_context_length"]?.jsonPrimitive?.content?.toIntOrNull()
+                    val pricingObj = runCatching { obj["pricing"]?.jsonObject }.getOrNull()
+                    val promptPricePerToken = pricingObj?.get("prompt")?.jsonPrimitive?.content?.toDoubleOrNull()
+                    val completionPricePerToken = pricingObj?.get("completion")?.jsonPrimitive?.content?.toDoubleOrNull()
+                    val inputPerMillion = promptPricePerToken?.times(1_000_000.0)
+                    val outputPerMillion = completionPricePerToken?.times(1_000_000.0)
                     ModelInfo(
                         id = id,
                         providerId = providerId,
                         displayName = id,
-                        capabilities = inferCapabilities(id)
+                        capabilities = inferCapabilities(id),
+                        contextWindow = contextLen,
+                        inputPricePerMillionUsd = inputPerMillion,
+                        outputPricePerMillionUsd = outputPerMillion
                     )
                 }.sortedBy { it.displayName }
             }
