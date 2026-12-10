@@ -84,7 +84,8 @@ class OpenAiCompatibleAdapter @Inject constructor(
                         return@mapNotNull null
                     }
                     val lower = id.lowercase()
-                    if (DEPRECATED_PREFIXES.any { lower.startsWith(it) }) {
+                    val modelType = obj["type"]?.jsonPrimitive?.content?.lowercase()
+                    if (modelType in NON_CHAT_OBJECT_TYPES || isNonChatOrUselessModel(id)) {
                         return@mapNotNull null
                     }
                     ModelInfo(
@@ -244,23 +245,101 @@ class OpenAiCompatibleAdapter @Inject constructor(
     }
 
     companion object {
-        private val DEPRECATED_PREFIXES = listOf(
-            "text-davinci",
-            "code-davinci",
-            "text-curie",
-            "text-babbage",
-            "text-ada",
-            "llama3-8b-8192",
-            "llama3-70b-8192",
-            "mixtral-8x7b-32768",
-            "gemma-7b-it",
-            "gemma2-9b-it",
-            "llama-3.2-1b-preview",
-            "llama-3.2-3b-preview",
-            "llama-3.2-11b-vision-preview",
-            "llama-3.2-90b-vision-preview"
+        private val NON_CHAT_OBJECT_TYPES = setOf(
+            "embedding",
+            "embeddings",
+            "image",
+            "audio",
+            "tts",
+            "stt",
+            "transcription",
+            "moderation",
+            "rerank",
+            "video"
         )
     }
+}
+
+private val NON_CHAT_KEYWORDS = listOf(
+    "embedding",
+    "text-embedding",
+    "rerank",
+    "whisper",
+    "-tts",
+    "tts-",
+    "/tts",
+    "transcribe",
+    "speech",
+    "realtime",
+    "audio",
+    "dall-e",
+    "dalle",
+    "imagen",
+    "veo-",
+    "sora",
+    "lyria",
+    "flux",
+    "stable-diffusion",
+    "sdxl",
+    "midjourney",
+    "moderation",
+    "llama-guard",
+    "prompt-guard",
+    "shieldgemma",
+    "safeguard",
+    "guardrail",
+    "computer-use",
+    "deep-research",
+    "robotics",
+    "learnlm",
+    "nano-banana",
+    "-image",
+    "image-gen",
+    "txt2img",
+    "img2img",
+    "aqa",
+    "bisheng"
+)
+
+private val DEPRECATED_MODEL_PREFIXES = listOf(
+    "text-davinci",
+    "code-davinci",
+    "text-curie",
+    "text-babbage",
+    "text-ada",
+    "davinci-002",
+    "babbage-002",
+    "gpt-3.5-turbo-instruct",
+    "llama3-8b-8192",
+    "llama3-70b-8192",
+    "mixtral-8x7b-32768",
+    "gemma-7b-it",
+    "gemma2-9b-it",
+    "llama-3.2-1b-preview",
+    "llama-3.2-3b-preview",
+    "llama-3.2-11b-vision-preview",
+    "llama-3.2-90b-vision-preview",
+    "gemini-1.0",
+    "gemini-1.5",
+    "gemini-2.0",
+    "gemini-exp",
+    "claude-2",
+    "claude-instant"
+)
+
+internal fun isNonChatOrUselessModel(id: String, displayName: String = id): Boolean {
+    val lowerId = id.trim().lowercase()
+    val lowerName = displayName.trim().lowercase()
+    if (lowerId == "gemini-pro" || lowerId == "gemini-pro-vision") return true
+    if (DEPRECATED_MODEL_PREFIXES.any { lowerId.startsWith(it) || "/$it" in lowerId }) return true
+    if (NON_CHAT_KEYWORDS.any { it in lowerId || it in lowerName }) return true
+    // Skip dated/numbered Gemini snapshot duplicates when canonical alias exists
+    if ((lowerId.startsWith("gemini-") || lowerId.startsWith("gemma-")) &&
+        (lowerId.endsWith("-001") || lowerId.endsWith("-002"))
+    ) {
+        return true
+    }
+    return false
 }
 
 class ApiHttpException(val code: Int, val category: ErrorCategory) : Exception("HTTP $code: $category")

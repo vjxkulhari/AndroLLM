@@ -11,6 +11,7 @@ import com.modelflow.core.database.ProviderEntity
 import com.modelflow.core.model.ApiKeyMetadata
 import com.modelflow.core.model.AppSettings
 import com.modelflow.core.model.ConnectionStatus
+import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderInfo
 import com.modelflow.core.model.ProviderType
 import com.modelflow.core.model.SearchProviderType
@@ -31,6 +32,31 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
+data class ProviderTestReportItem(
+    val providerId: String,
+    val providerName: String,
+    val providerType: ProviderType,
+    val isApiKeyProvider: Boolean,
+    val isSuccess: Boolean,
+    val statusLabel: String,
+    val errorDetail: String? = null,
+    val workingModels: List<String> = emptyList(),
+    val notWorkingModels: List<String> = emptyList()
+)
+
+data class ProviderTestReport(
+    val timestampMs: Long,
+    val items: List<ProviderTestReportItem>,
+    val searchResults: List<Pair<String, Boolean>> = emptyList()
+)
+
+data class PreviewModelFetchState(
+    val isFetching: Boolean = false,
+    val models: List<ModelInfo> = emptyList(),
+    val errorMessage: String? = null,
+    val hasFetched: Boolean = false
+)
+
 data class ProvidersUiState(
     val providers: List<ProviderInfo> = emptyList(),
     val keylessProviders: List<ProviderInfo> = emptyList(),
@@ -39,6 +65,8 @@ data class ProvidersUiState(
     val testingProviderId: String? = null,
     val testingSearchProvider: SearchProviderType? = null,
     val isTestingAll: Boolean = false,
+    val testReport: ProviderTestReport? = null,
+    val previewFetch: PreviewModelFetchState = PreviewModelFetchState(),
     val parallelSearchEnabled: Boolean = true,
     val keenableSearchEnabled: Boolean = true,
     val deletedDefaultProviderIds: Set<String> = emptySet(),
@@ -59,6 +87,8 @@ class ProvidersViewModel @Inject constructor(
     private val testingProviderId = MutableStateFlow<String?>(null)
     private val testingSearchProvider = MutableStateFlow<SearchProviderType?>(null)
     private val isTestingAll = MutableStateFlow(false)
+    private val testReport = MutableStateFlow<ProviderTestReport?>(null)
+    private val previewFetch = MutableStateFlow(PreviewModelFetchState())
     private val statusMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<ProvidersUiState> = combine(
@@ -69,6 +99,8 @@ class ProvidersViewModel @Inject constructor(
         testingProviderId,
         testingSearchProvider,
         isTestingAll,
+        testReport,
+        previewFetch,
         statusMessage
     ) { arr ->
         @Suppress("UNCHECKED_CAST")
@@ -81,7 +113,9 @@ class ProvidersViewModel @Inject constructor(
         val testingId = arr[4] as String?
         val testingSearch = arr[5] as SearchProviderType?
         val testingAll = arr[6] as Boolean
-        val message = arr[7] as String?
+        val report = arr[7] as ProviderTestReport?
+        val preview = arr[8] as PreviewModelFetchState
+        val message = arr[9] as String?
         val credsByProvider = creds.groupBy { it.providerId }
         val connectedKeyedProviders = providers.filter { provider ->
             ProviderType.fromId(provider.type).requiresApiKey && credsByProvider.containsKey(provider.id)
@@ -122,6 +156,8 @@ class ProvidersViewModel @Inject constructor(
             testingProviderId = testingId,
             testingSearchProvider = testingSearch,
             isTestingAll = testingAll,
+            testReport = report,
+            previewFetch = preview,
             parallelSearchEnabled = settings.parallelSearchEnabled,
             keenableSearchEnabled = settings.keenableSearchEnabled,
             deletedDefaultProviderIds = settings.deletedDefaultProviderIds,
@@ -207,11 +243,60 @@ class ProvidersViewModel @Inject constructor(
         }
     }
 
+    fun previewModelsForKey(
+        providerType: ProviderType,
+        rawKey: String,
+        customBaseUrl: String?
+    ) {
+        val trimmedKey = rawKey.trim()
+        if (providerType.requiresApiKey && trimmedKey.isEmpty()) {
+            previewFetch.value = PreviewModelFetchState(
+                isFetching = false,
+                errorMessage = "Enter an API key first."
+            )
+            return
+        }
+        val cleanBaseUrl = customBaseUrl?.trim()?.takeIf { it.isNotEmpty() } ?: providerType.defaultBaseUrl
+        if (!cleanBaseUrl.startsWith("https://", ignoreCase = true)) {
+            previewFetch.value = PreviewModelFetchState(
+                isFetching = false,
+                errorMessage = "Base URL must use HTTPS."
+            )
+            return
+        }
+        viewModelScope.launch {
+            previewFetch.value = PreviewModelFetchState(isFetching = true)
+            val adapter = adapterRegistry.adapterFor(providerType)
+            adapter.discoverModels(providerType.id, cleanBaseUrl, trimmedKey)
+                .onSuccess { models ->
+                    previewFetch.value = PreviewModelFetchState(
+                        isFetching = false,
+                        models = models,
+                        errorMessage = if (models.isEmpty()) "No active models returned for this key." else null,
+                        hasFetched = true
+                    )
+                }
+                .onFailure { err ->
+                    previewFetch.value = PreviewModelFetchState(
+                        isFetching = false,
+                        errorMessage = err.message ?: "Failed to fetch models.",
+                        hasFetched = true
+                    )
+                }
+        }
+    }
+
+    fun clearPreviewModels() {
+        previewFetch.value = PreviewModelFetchState()
+    }
+
     fun addApiKey(
         providerId: String,
         alias: String,
         rawKey: String,
-        customBaseUrl: String?
+        customBaseUrl: String?,
+        selectedModelIds: Set<String>? = null,
+        prefetchedModels: List<ModelInfo>? = null
     ) {
         viewModelScope.launch {
             val providerType = ProviderType.fromId(providerId)
@@ -247,7 +332,11 @@ class ProvidersViewModel @Inject constructor(
             }
 
             if (!providerType.requiresApiKey && trimmedKey.isEmpty()) {
-                testAndDiscoverModels(providerId)
+                if (prefetchedModels != null && selectedModelIds != null) {
+                    saveSelectedPrefetchedModels(providerId, prefetchedModels, selectedModelIds)
+                } else {
+                    testAndDiscoverModels(providerId)
+                }
                 return@launch
             }
 
@@ -268,8 +357,51 @@ class ProvidersViewModel @Inject constructor(
                 )
             )
             credentialDao.setPreferredCredential(providerId, keyId)
-            testAndDiscoverModels(providerId)
+            if (prefetchedModels != null && selectedModelIds != null) {
+                saveSelectedPrefetchedModels(providerId, prefetchedModels, selectedModelIds)
+                credentialDao.updateLastUsed(keyId, System.currentTimeMillis())
+            } else {
+                testAndDiscoverModels(providerId)
+            }
         }
+    }
+
+    private suspend fun saveSelectedPrefetchedModels(
+        providerId: String,
+        prefetchedModels: List<ModelInfo>,
+        selectedModelIds: Set<String>
+    ) {
+        val chosen = prefetchedModels.filter { it.id in selectedModelIds }
+        val now = System.currentTimeMillis()
+        modelDao.replaceModelsForProvider(
+            providerId = providerId,
+            newModels = chosen.map { m ->
+                ModelEntity(
+                    id = m.id,
+                    providerId = providerId,
+                    displayName = m.displayName,
+                    capabilitiesCsv = m.capabilities.joinToString(",") { it.name },
+                    contextWindow = m.contextWindow,
+                    maxOutputTokens = m.maxOutputTokens,
+                    inputPricePerMillionUsd = m.inputPricePerMillionUsd,
+                    outputPricePerMillionUsd = m.outputPricePerMillionUsd,
+                    isEnabled = true,
+                    isFavorite = false,
+                    isExcludedFromAuto = m.isExcludedFromAuto,
+                    isDefault = false,
+                    averageLatencyMs = null,
+                    usageCount = 0,
+                    isAvailable = true
+                )
+            }
+        )
+        providerDao.updateConnectionStatus(
+            id = providerId,
+            status = ConnectionStatus.CONNECTED.name,
+            modelsCount = chosen.size,
+            lastSuccess = now
+        )
+        statusMessage.value = "Saved ${chosen.size} selected models."
     }
 
     fun setPreferredKey(providerId: String, keyId: String) {
@@ -391,16 +523,30 @@ class ProvidersViewModel @Inject constructor(
         if (isTestingAll.value) return
         viewModelScope.launch {
             isTestingAll.value = true
+            testReport.value = null
             val snapshot = uiState.value
             val activeAiProviders = (snapshot.providers + snapshot.keylessProviders).filter { it.isEnabled }
+            val reportItems = mutableListOf<ProviderTestReportItem>()
+            val searchReportItems = mutableListOf<Pair<String, Boolean>>()
             var passed = 0
             var failed = 0
             for (provider in activeAiProviders) {
+                val existingModels = snapshot.modelsByProvider[provider.id].orEmpty()
                 val cred = credentialDao.getPreferredActiveCredential(provider.id)
                 val rawKey = if (provider.type.requiresApiKey) {
                     val decrypted = cred?.let { keyVault.getKey(it.id) }
                     if (decrypted == null) {
                         failed++
+                        reportItems += ProviderTestReportItem(
+                            providerId = provider.id,
+                            providerName = provider.displayName,
+                            providerType = provider.type,
+                            isApiKeyProvider = true,
+                            isSuccess = false,
+                            statusLabel = "No Active API Key",
+                            errorDetail = "No enabled API key found for this provider.",
+                            notWorkingModels = existingModels.map { it.displayName.ifBlank { it.id } }
+                        )
                         continue
                     }
                     decrypted
@@ -441,9 +587,38 @@ class ProvidersViewModel @Inject constructor(
                             lastSuccess = now
                         )
                         cred?.let { credentialDao.updateLastUsed(it.id, now) }
-                        passed++
+                        val workingNames = models.map { it.displayName.ifBlank { it.id } }
+                        val discoveredIds = models.map { it.id }.toSet()
+                        val unavailableNames = existingModels
+                            .filter { it.id !in discoveredIds || !it.isEnabled }
+                            .map { it.displayName.ifBlank { it.id } }
+                        if (workingNames.isEmpty()) {
+                            failed++
+                            reportItems += ProviderTestReportItem(
+                                providerId = provider.id,
+                                providerName = provider.displayName,
+                                providerType = provider.type,
+                                isApiKeyProvider = provider.type.requiresApiKey,
+                                isSuccess = false,
+                                statusLabel = "No Models Available",
+                                errorDetail = "Connected, but no active models were returned.",
+                                notWorkingModels = unavailableNames
+                            )
+                        } else {
+                            passed++
+                            reportItems += ProviderTestReportItem(
+                                providerId = provider.id,
+                                providerName = provider.displayName,
+                                providerType = provider.type,
+                                isApiKeyProvider = provider.type.requiresApiKey,
+                                isSuccess = true,
+                                statusLabel = "Working (${workingNames.size} models)",
+                                workingModels = workingNames,
+                                notWorkingModels = unavailableNames
+                            )
+                        }
                     }
-                    .onFailure {
+                    .onFailure { err ->
                         providerDao.updateConnectionStatus(
                             id = provider.id,
                             status = ConnectionStatus.ERROR.name,
@@ -451,6 +626,20 @@ class ProvidersViewModel @Inject constructor(
                             lastSuccess = provider.lastSuccessfulRequestAt
                         )
                         failed++
+                        val msg = err.message ?: "Request failed"
+                        val lowerMsg = msg.lowercase()
+                        val isAuthError = listOf("401", "403", "invalid", "unauthorized", "api key", "auth")
+                            .any { it in lowerMsg }
+                        reportItems += ProviderTestReportItem(
+                            providerId = provider.id,
+                            providerName = provider.displayName,
+                            providerType = provider.type,
+                            isApiKeyProvider = provider.type.requiresApiKey,
+                            isSuccess = false,
+                            statusLabel = if (isAuthError) "Invalid API Key" else "Not Working",
+                            errorDetail = msg,
+                            notWorkingModels = existingModels.map { it.displayName.ifBlank { it.id } }
+                        )
                     }
             }
             val enabledSearches = buildList {
@@ -459,16 +648,34 @@ class ProvidersViewModel @Inject constructor(
             }
             for (sp in enabledSearches) {
                 webSearchClient.search(sp, "android", maxResults = 1)
-                    .onSuccess { passed++ }
-                    .onFailure { failed++ }
+                    .onSuccess {
+                        passed++
+                        searchReportItems += sp.displayName to true
+                    }
+                    .onFailure {
+                        failed++
+                        searchReportItems += sp.displayName to false
+                    }
             }
             isTestingAll.value = false
+            testReport.value = ProviderTestReport(
+                timestampMs = System.currentTimeMillis(),
+                items = reportItems.sortedWith(
+                    compareByDescending<ProviderTestReportItem> { it.isApiKeyProvider }
+                        .thenBy { it.isSuccess }
+                ),
+                searchResults = searchReportItems
+            )
             statusMessage.value = if (passed == 0 && failed == 0) {
                 "No active providers to test."
             } else {
                 "Test complete: $passed active, $failed failed."
             }
         }
+    }
+
+    fun dismissTestReport() {
+        testReport.value = null
     }
 
     fun clearStatusMessage() {

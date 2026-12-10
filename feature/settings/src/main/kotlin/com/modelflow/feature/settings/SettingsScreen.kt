@@ -149,23 +149,32 @@ fun SettingsScreen(
     val palette = LocalLiquidGlassPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentVersionName = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty().ifBlank { "1.0.4" }
+    }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleteCountdown by remember { mutableIntStateOf(5) }
     var showDeveloperDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
-    var updateStatusText by remember { mutableStateOf("Check GitHub releases for newer versions") }
+    var updateStatusText by remember { mutableStateOf("You're up to date (v$currentVersionName).") }
     var availableUpdateUrl by remember { mutableStateOf<String?>(null) }
     var availableUpdateVersion by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(currentVersionName) {
         // Silent background check on opening Settings
         runCatching {
             val info = fetchLatestGitHubRelease()
-            if (info != null && info.first != "v1.0.1" && info.first != "1.0.1") {
+            if (info != null && isNewerVersion(info.first, currentVersionName)) {
                 availableUpdateVersion = info.first
                 availableUpdateUrl = info.second
-                updateStatusText = "Update available: ${info.first} (tap to download)"
+                updateStatusText = "New update ${info.first} available! Tap to update."
+            } else if (info != null) {
+                availableUpdateVersion = null
+                availableUpdateUrl = null
+                updateStatusText = "You're up to date (v$currentVersionName)."
             }
         }
     }
@@ -262,7 +271,7 @@ fun SettingsScreen(
                 LiquidGlassCard {
                     Text("About AndroLLM", fontWeight = FontWeight.SemiBold, color = palette.primaryText)
                     Text(
-                        "Version 1.0.1 • One Workspace. Every AI Model. Complete Control.",
+                        "Version $currentVersionName • One Workspace. Every AI Model. Complete Control.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText
                     )
@@ -272,56 +281,91 @@ fun SettingsScreen(
             // Check for App Updates + Developed by VJXKULHARI (matching reference)
             item {
                 LiquidGlassCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !isCheckingUpdate) {
-                                if (availableUpdateUrl != null) {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdateUrl)))
-                                    }
-                                } else {
-                                    isCheckingUpdate = true
-                                    updateStatusText = "Checking GitHub releases..."
-                                    scope.launch {
-                                        val res = runCatching { fetchLatestGitHubRelease() }.getOrNull()
-                                        isCheckingUpdate = false
-                                        if (res == null) {
-                                            updateStatusText = "Could not check updates. Tap to retry."
-                                        } else if (res.first != "v1.0.1" && res.first != "1.0.1") {
-                                            availableUpdateVersion = res.first
-                                            availableUpdateUrl = res.second
-                                            updateStatusText = "New update ${res.first} available! Tap to update."
-                                        } else {
-                                            updateStatusText = "You're up to date (${res.first})."
-                                        }
+                    val hasUpdate = availableUpdateUrl != null
+                    val updateButtonBg = if (hasUpdate) ModelFlowColors.Success else Color.White
+                    val updateButtonFg = if (hasUpdate) Color.White else Color(0xFF111827)
+
+                    Surface(
+                        onClick = {
+                            if (isCheckingUpdate) return@Surface
+                            if (availableUpdateUrl != null) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdateUrl)))
+                                }
+                            } else {
+                                isCheckingUpdate = true
+                                updateStatusText = "Checking GitHub releases..."
+                                scope.launch {
+                                    val res = runCatching { fetchLatestGitHubRelease() }.getOrNull()
+                                    isCheckingUpdate = false
+                                    if (res == null) {
+                                        updateStatusText = "Could not check updates. Tap to retry."
+                                    } else if (isNewerVersion(res.first, currentVersionName)) {
+                                        availableUpdateVersion = res.first
+                                        availableUpdateUrl = res.second
+                                        updateStatusText = "New update ${res.first} available! Tap to update."
+                                    } else {
+                                        availableUpdateVersion = null
+                                        availableUpdateUrl = null
+                                        updateStatusText = "You're up to date (v$currentVersionName)."
                                     }
                                 }
                             }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        color = updateButtonBg,
+                        contentColor = updateButtonFg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasUpdate) ModelFlowColors.Success else palette.glassBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (isCheckingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = "Check for App Updates",
-                                tint = if (availableUpdateUrl != null) ModelFlowColors.Success else palette.accent
-                            )
-                        }
-                        Spacer(modifier = Modifier.size(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Check for App Updates",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.primaryText
-                            )
-                            Text(
-                                text = updateStatusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (availableUpdateUrl != null) ModelFlowColors.Success else palette.secondaryText
-                            )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = updateButtonFg
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = "Check for App Updates",
+                                    tint = updateButtonFg
+                                )
+                            }
+                            Spacer(modifier = Modifier.size(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasUpdate) "Update Available (${availableUpdateVersion ?: ""})" else "Check for App Updates",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = updateButtonFg
+                                )
+                                Text(
+                                    text = updateStatusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = updateButtonFg.copy(alpha = 0.8f)
+                                )
+                            }
+                            if (hasUpdate) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "NEW",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -518,6 +562,20 @@ private suspend fun fetchLatestGitHubRelease(): Pair<String, String>? = withCont
         json.optString("html_url")
     }
     if (tag.isNotBlank() && apkUrl.isNotBlank()) tag to apkUrl else null
+}
+
+private fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
+    val remoteParts = remoteTag.trim().removePrefix("v").removePrefix("V")
+        .split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val currentParts = currentVersion.trim().removePrefix("v").removePrefix("V")
+        .split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    val maxLen = maxOf(remoteParts.size, currentParts.size)
+    for (i in 0 until maxLen) {
+        val r = remoteParts.getOrElse(i) { 0 }
+        val c = currentParts.getOrElse(i) { 0 }
+        if (r != c) return r > c
+    }
+    return false
 }
 
 @Composable

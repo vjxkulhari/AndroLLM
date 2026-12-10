@@ -72,11 +72,10 @@ class AnthropicProviderAdapter @Inject constructor(
                 data.mapNotNull { elem ->
                     val obj = elem.jsonObject
                     val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val lower = id.lowercase()
-                    if (lower.startsWith("claude-2") || lower.startsWith("claude-instant")) {
+                    val displayName = obj["display_name"]?.jsonPrimitive?.content ?: id
+                    if (isNonChatOrUselessModel(id, displayName)) {
                         return@mapNotNull null
                     }
-                    val displayName = obj["display_name"]?.jsonPrimitive?.content ?: id
                     ModelInfo(
                         id = id,
                         providerId = providerId,

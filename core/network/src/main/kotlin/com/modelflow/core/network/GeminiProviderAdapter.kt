@@ -57,7 +57,7 @@ class GeminiProviderAdapter @Inject constructor(
         runCatching {
             val normalizedBase = ensureHttpsAndTrailingSlash(baseUrl)
             val request = Request.Builder()
-                .url("${normalizedBase}models?key=$apiKey")
+                .url("${normalizedBase}models?pageSize=100&key=$apiKey")
                 .get()
                 .build()
 
@@ -78,11 +78,10 @@ class GeminiProviderAdapter @Inject constructor(
 
                     val fullName = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val id = fullName.removePrefix("models/")
-                    val lower = id.lowercase()
-                    if (lower.startsWith("gemini-1.0") || lower == "gemini-pro" || lower == "gemini-pro-vision") {
+                    val displayName = obj["displayName"]?.jsonPrimitive?.content ?: id
+                    if (isNonChatOrUselessModel(id, displayName)) {
                         return@mapNotNull null
                     }
-                    val displayName = obj["displayName"]?.jsonPrimitive?.content ?: id
                     val inputLimit = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
                     val outputLimit = obj["outputTokenLimit"]?.jsonPrimitive?.intOrNull
                     ModelInfo(

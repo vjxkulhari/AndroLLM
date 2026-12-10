@@ -137,6 +137,13 @@ enum class ProviderType(
         supportsModelDiscovery = true,
         isOpenAiCompatible = true
     ),
+    FREEMODEL(
+        id = "freemodel",
+        displayName = "FreeModel",
+        defaultBaseUrl = "https://freemodel.in/v1/",
+        supportsModelDiscovery = true,
+        isOpenAiCompatible = true
+    ),
     KILO_GATEWAY(
         id = "kilo_gateway",
         displayName = "Kilo Gateway (Free)",
