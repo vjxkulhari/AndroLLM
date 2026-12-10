@@ -855,6 +855,56 @@ private val FREE_API_KEY_SITES = listOf(
         name = "Free Model",
         url = "https://freemodel.in/register?ref=FM-FAF687",
         note = "Free API keys for multiple AI models"
+    ),
+    FreeApiKeySite(
+        name = "Google Gemini (AI Studio)",
+        url = "https://aistudio.google.com/apikey",
+        note = "Free Gemini API key via Google AI Studio"
+    ),
+    FreeApiKeySite(
+        name = "Groq",
+        url = "https://console.groq.com/keys",
+        note = "Ultra-fast free tier inference"
+    ),
+    FreeApiKeySite(
+        name = "OpenRouter",
+        url = "https://openrouter.ai/keys",
+        note = "Free & unified multi-model routing"
+    ),
+    FreeApiKeySite(
+        name = "Cerebras",
+        url = "https://cloud.cerebras.ai/",
+        note = "High-speed free tier API"
+    ),
+    FreeApiKeySite(
+        name = "NVIDIA NIM",
+        url = "https://build.nvidia.com/",
+        note = "Free developer API credits"
+    ),
+    FreeApiKeySite(
+        name = "Hugging Face",
+        url = "https://huggingface.co/settings/tokens",
+        note = "Free inference router tokens"
+    ),
+    FreeApiKeySite(
+        name = "Mistral AI",
+        url = "https://console.mistral.ai/api-keys",
+        note = "Free tier API keys"
+    ),
+    FreeApiKeySite(
+        name = "Cohere",
+        url = "https://dashboard.cohere.com/api-keys",
+        note = "Free trial API key"
+    ),
+    FreeApiKeySite(
+        name = "Together AI",
+        url = "https://api.together.xyz/settings/api-keys",
+        note = "Free starter credits for open models"
+    ),
+    FreeApiKeySite(
+        name = "Z.ai",
+        url = "https://z.ai/manage-apikey/apikey-list",
+        note = "Free & GLM model API keys"
     )
 )
 

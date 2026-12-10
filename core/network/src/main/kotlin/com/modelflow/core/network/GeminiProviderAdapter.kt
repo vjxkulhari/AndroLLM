@@ -79,7 +79,7 @@ class GeminiProviderAdapter @Inject constructor(
                     val fullName = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val id = fullName.removePrefix("models/")
                     val displayName = obj["displayName"]?.jsonPrimitive?.content ?: id
-                    if (isNonChatOrUselessModel(id, displayName)) {
+                    if (!isAllowedGeminiModel(id, displayName)) {
                         return@mapNotNull null
                     }
                     val inputLimit = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
@@ -204,5 +204,65 @@ class GeminiProviderAdapter @Inject constructor(
 
         val eventSource = EventSources.createFactory(client).newEventSource(httpRequest, listener)
         awaitClose { eventSource.cancel() }
+    }
+
+    private fun isAllowedGeminiModel(id: String, displayName: String): Boolean {
+        val lowerId = id.trim().lowercase()
+        if (lowerId in ALLOWED_GEMINI_MODEL_IDS) return true
+        val normalizedDisplay = displayName
+            .trim()
+            .lowercase()
+            .replace("(google ai studio)", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return normalizedDisplay in ALLOWED_GEMINI_DISPLAY_NAMES
+    }
+
+    private companion object {
+        val ALLOWED_GEMINI_MODEL_IDS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3.5-flash",
+            "gemma-4-31b-it",
+            "gemma-4-26b-it",
+            "gemma-4-26b-a4b-it",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+            "gemini-flash-lite-latest",
+            "gemini-robotics-er-2-preview",
+            "gemini-robotics-er-2.0-preview"
+        )
+
+        val ALLOWED_GEMINI_DISPLAY_NAMES = setOf(
+            "gemini 2.5 flash",
+            "gemini 2.5 flash-lite",
+            "gemini 2.5 flash lite",
+            "gemini 3 flash preview",
+            "gemini 3.1 flash lite preview",
+            "gemini 3.1 flash-lite preview",
+            "gemini 3.5 flash",
+            "gemma 4 31b it",
+            "gemma 4 26b it",
+            "gemini 3.1 flash-lite",
+            "gemini 3.1 flash lite",
+            "gemini 3.5 flash lite",
+            "gemini 3.5 flash-lite",
+            "gemini 3.6 flash",
+            "gemini 3.7 flash",
+            "gemini 3.8 flash",
+            "gemini flash latest",
+            "gemini flash (latest alias)",
+            "gemini flash lite latest",
+            "gemini flash-lite latest",
+            "gemini flash lite (latest alias)",
+            "gemini robotics-er 2 preview",
+            "gemini robotics-er 2.0 preview"
+        )
     }
 }
