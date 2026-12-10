@@ -147,4 +147,24 @@ class ModelRouterTest {
         assertNotNull(decision)
         assertEquals("gpt-4o", decision!!.selectedModel.id)
     }
+
+    @Test
+    fun `repeated timeouts reduce model priority and success restores it`() {
+        cooldownTracker.recordModelTimeout("llama-3.1-8b-instant", "groq")
+        cooldownTracker.recordModelTimeout("llama-3.1-8b-instant", "groq")
+        cooldownTracker.recordModelTimeout("llama-3.1-8b-instant", "groq")
+
+        val demoted = router.selectModel(
+            prompt = "Hello",
+            mode = RoutingMode.FASTEST,
+            models = models,
+            providers = providers,
+            performanceMap = emptyMap()
+        )
+        assertNotNull(demoted)
+        assertEquals("gpt-4o", demoted!!.selectedModel.id)
+
+        cooldownTracker.recordModelSuccess("llama-3.1-8b-instant", "groq")
+        assertEquals(0.0, cooldownTracker.timeoutPenalty("llama-3.1-8b-instant", "groq"), 0.001)
+    }
 }

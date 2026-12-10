@@ -8,10 +8,12 @@ import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.modelflow.core.model.AppSettings
+import com.modelflow.core.model.AutoSwitchTimeoutPreset
 import com.modelflow.core.model.BudgetConfig
 import com.modelflow.core.model.GlassIntensity
 import com.modelflow.core.model.RoutingMode
@@ -40,6 +42,10 @@ class SettingsDataStore @Inject constructor(
         val DEFAULT_SYSTEM_PROMPT = stringPreferencesKey("default_system_prompt")
         val STREAMING_ENABLED = booleanPreferencesKey("streaming_enabled")
         val AUTO_FALLBACK_ENABLED = booleanPreferencesKey("auto_fallback_enabled")
+        val SMART_AUTO_SWITCH_ENABLED = booleanPreferencesKey("smart_auto_switch_enabled")
+        val AUTO_SWITCH_TIMEOUT_PRESET = stringPreferencesKey("auto_switch_timeout_preset")
+        val CUSTOM_AUTO_SWITCH_TIMEOUT_MS = longPreferencesKey("custom_auto_switch_timeout_ms")
+        val MAX_AUTO_FALLBACK_ATTEMPTS = intPreferencesKey("max_auto_fallback_attempts")
         val REQUEST_TIMEOUT_SECONDS = intPreferencesKey("request_timeout_seconds")
         val PRIVACY_MODE = booleanPreferencesKey("privacy_mode")
         val BLOCK_SCREENSHOTS = booleanPreferencesKey("block_screenshots")
@@ -74,6 +80,12 @@ class SettingsDataStore @Inject constructor(
         defaultSystemPrompt = this[Keys.DEFAULT_SYSTEM_PROMPT] ?: "",
         streamingEnabled = this[Keys.STREAMING_ENABLED] ?: true,
         autoFallbackEnabled = this[Keys.AUTO_FALLBACK_ENABLED] ?: true,
+        smartAutoSwitchEnabled = this[Keys.SMART_AUTO_SWITCH_ENABLED] ?: true,
+        autoSwitchTimeoutPreset = this[Keys.AUTO_SWITCH_TIMEOUT_PRESET]
+            ?.let { runCatching { AutoSwitchTimeoutPreset.valueOf(it) }.getOrNull() }
+            ?: AutoSwitchTimeoutPreset.FAST,
+        customAutoSwitchTimeoutMs = (this[Keys.CUSTOM_AUTO_SWITCH_TIMEOUT_MS] ?: 4_000L).coerceIn(1_000L, 60_000L),
+        maxAutoFallbackAttempts = (this[Keys.MAX_AUTO_FALLBACK_ATTEMPTS] ?: 3).coerceIn(1, 6),
         requestTimeoutSeconds = this[Keys.REQUEST_TIMEOUT_SECONDS] ?: 60,
         privacyModeEnabled = this[Keys.PRIVACY_MODE] ?: false,
         blockScreenshots = this[Keys.BLOCK_SCREENSHOTS] ?: false,
@@ -114,6 +126,10 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.DEFAULT_SYSTEM_PROMPT] = updated.defaultSystemPrompt
             prefs[Keys.STREAMING_ENABLED] = updated.streamingEnabled
             prefs[Keys.AUTO_FALLBACK_ENABLED] = updated.autoFallbackEnabled
+            prefs[Keys.SMART_AUTO_SWITCH_ENABLED] = updated.smartAutoSwitchEnabled
+            prefs[Keys.AUTO_SWITCH_TIMEOUT_PRESET] = updated.autoSwitchTimeoutPreset.name
+            prefs[Keys.CUSTOM_AUTO_SWITCH_TIMEOUT_MS] = updated.customAutoSwitchTimeoutMs.coerceIn(1_000L, 60_000L)
+            prefs[Keys.MAX_AUTO_FALLBACK_ATTEMPTS] = updated.maxAutoFallbackAttempts.coerceIn(1, 6)
             prefs[Keys.REQUEST_TIMEOUT_SECONDS] = updated.requestTimeoutSeconds
             prefs[Keys.PRIVACY_MODE] = updated.privacyModeEnabled
             prefs[Keys.BLOCK_SCREENSHOTS] = updated.blockScreenshots

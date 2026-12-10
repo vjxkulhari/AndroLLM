@@ -30,6 +30,7 @@ import com.modelflow.core.network.ChatCompletionRequest
 import com.modelflow.core.network.DecisionProviderAdapter
 import com.modelflow.core.network.ProviderAdapterRegistry
 import com.modelflow.core.network.StreamEvent
+import com.modelflow.core.routing.AdaptiveTimeoutCalculator
 import com.modelflow.core.routing.ModelRouter
 import com.modelflow.core.routing.ProviderCooldownTracker
 import com.modelflow.core.security.ApiKeyVault
@@ -38,6 +39,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,6 +64,7 @@ data class ChatUiState(
     val routingMode: RoutingMode = RoutingMode.SMART,
     val isStreaming: Boolean = false,
     val streamingContent: String = "",
+    val autoSwitchStatus: String? = null,
     val errorBanner: String? = null
 )
 
@@ -75,6 +79,7 @@ class ChatViewModel @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val adapterRegistry: ProviderAdapterRegistry,
     private val modelRouter: ModelRouter,
+    private val adaptiveTimeoutCalculator: AdaptiveTimeoutCalculator,
     private val cooldownTracker: ProviderCooldownTracker,
     private val analyticsRepository: AnalyticsRepository,
     private val costCalculator: CostCalculator,
@@ -87,6 +92,7 @@ class ChatViewModel @Inject constructor(
     private val routingModeState = MutableStateFlow(RoutingMode.SMART)
     private val isStreamingState = MutableStateFlow(false)
     private val streamingContentState = MutableStateFlow("")
+    private val autoSwitchStatusState = MutableStateFlow<String?>(null)
     private val errorBannerState = MutableStateFlow<String?>(null)
 
     private var activeStreamJob: Job? = null
@@ -125,6 +131,7 @@ class ChatViewModel @Inject constructor(
         routingModeState,
         isStreamingState,
         streamingContentState,
+        autoSwitchStatusState,
         errorBannerState
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -142,7 +149,8 @@ class ChatViewModel @Inject constructor(
         val mode = values[5] as RoutingMode
         val streaming = values[6] as Boolean
         val streamText = values[7] as String
-        val error = values[8] as String?
+        val switchStatus = values[8] as String?
+        val error = values[9] as String?
 
         val models = modelEntities.map {
             ModelInfo(
@@ -227,6 +235,7 @@ class ChatViewModel @Inject constructor(
             routingMode = mode,
             isStreaming = streaming,
             streamingContent = streamText,
+            autoSwitchStatus = switchStatus,
             errorBanner = error
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatUiState())
@@ -311,6 +320,9 @@ class ChatViewModel @Inject constructor(
             val manualPair = selectedModelOverride.value
             val effectiveManual = manualPair ?: uiState.value.selectedModel?.let { it.id to it.providerId }
             val mode = routingModeState.value
+            if (mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                autoSwitchStatusState.value = "Finding fastest model..."
+            }
             val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
             val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
             val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
@@ -447,7 +459,9 @@ class ChatViewModel @Inject constructor(
             }
 
             val candidates = if (decision.mode != RoutingMode.MANUAL) {
-                listOf(decision.selectedModel to decision.selectedProvider) + decision.fallbackCandidates
+                val maxAttempts = 1 + settings.maxAutoFallbackAttempts.coerceIn(1, 6)
+                (listOf(decision.selectedModel to decision.selectedProvider) + decision.fallbackCandidates)
+                    .take(maxAttempts)
             } else {
                 ModelGrouping.sameModelCandidates(
                     selected = decision.selectedModel,
@@ -470,10 +484,15 @@ class ChatViewModel @Inject constructor(
             var activeProvider = decision.selectedProvider
             var activeAlias = "Keyless"
             var activeReason = decision.reason
+            val overallDeadlineMs = System.currentTimeMillis() + (settings.requestTimeoutSeconds.coerceAtLeast(15) * 2000L)
 
             try {
                 var lastErrorMessage: String? = null
                 for ((attemptIdx, candidate) in candidates.withIndex()) {
+                    if (System.currentTimeMillis() > overallDeadlineMs) {
+                        lastErrorMessage = lastErrorMessage ?: "Overall request deadline reached."
+                        break
+                    }
                     val (candidateModel, candidateProvider) = candidate
                     val cred = credentialDao.getPreferredActiveCredential(candidateProvider.id)
                     val apiKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
@@ -492,6 +511,13 @@ class ChatViewModel @Inject constructor(
                         else ->
                             "Auto shifted from ${decision.selectedModel.displayName} to ${candidateModel.displayName} (${candidateProvider.displayName})."
                     }
+                    if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                        autoSwitchStatusState.value = if (attemptIdx == 0) {
+                            "Connecting to ${candidateProvider.displayName}..."
+                        } else {
+                            "Switching to ${candidateModel.displayName}..."
+                        }
+                    }
 
                     buffer.clear()
                     streamingContentState.value = ""
@@ -501,7 +527,17 @@ class ChatViewModel @Inject constructor(
 
                     var attemptSuccess = false
                     var attemptFailed = false
+                    var timedOut = false
                     var completedEvent: StreamEvent.Completed? = null
+
+                    val ttftTimeoutMs = if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                        adaptiveTimeoutCalculator.calculateTtftTimeoutMs(
+                            settings = settings,
+                            model = candidateModel,
+                            taskCategory = decision.taskCategory,
+                            performance = perfMap[candidateModel.id to candidateProvider.id]
+                        )
+                    } else null
 
                     val adapter = adapterRegistry.adapterFor(candidateProvider.type)
                     val completionReq = ChatCompletionRequest(
@@ -519,75 +555,128 @@ class ChatViewModel @Inject constructor(
                         timeoutSeconds = settings.requestTimeoutSeconds
                     )
 
-                    adapter.streamChat(completionReq).collect { event ->
-                        when (event) {
-                            is StreamEvent.Delta -> {
-                                if (firstTokenTime == null) {
-                                    firstTokenTime = System.currentTimeMillis()
-                                }
-                                buffer.append(event.text)
-                                streamingContentState.value = buffer.toString()
-                            }
-                            is StreamEvent.Completed -> {
-                                if (buffer.toString().isNotBlank()) {
-                                    attemptSuccess = true
-                                    completedEvent = event
-                                } else {
-                                    attemptFailed = true
-                                    lastErrorMessage = "No reply received from ${candidateModel.displayName}."
-                                    cooldownTracker.recordFailure(candidateProvider.id)
-                                    modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
-                                    analyticsRepository.recordRequest(
-                                        RequestLog(
-                                            requestId = requestId,
-                                            conversationId = convId,
-                                            messageId = null,
-                                            providerId = candidateProvider.id,
-                                            modelId = candidateModel.id,
-                                            apiKeyAlias = activeAlias,
-                                            requestTimestamp = requestStart,
-                                            completionTimestamp = System.currentTimeMillis(),
-                                            inputTokens = null,
-                                            outputTokens = null,
-                                            totalTokens = null,
-                                            status = RequestStatus.FAILED,
-                                            errorCategory = ErrorCategory.MODEL_UNAVAILABLE,
-                                            routingMode = decision.mode,
-                                            routingReason = activeReason,
-                                            retryCount = attemptIdx,
-                                            fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
+                    coroutineScope {
+                        var watchdogJob: Job? = null
+                        val collectJob = launch {
+                            adapter.streamChat(completionReq).collect { event ->
+                                when (event) {
+                                    is StreamEvent.Delta -> {
+                                        buffer.append(event.text)
+                                        if (firstTokenTime == null && buffer.toString().isNotBlank()) {
+                                            firstTokenTime = System.currentTimeMillis()
+                                            watchdogJob?.cancel()
+                                            if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                                                autoSwitchStatusState.value = "Generating response..."
+                                            }
+                                        }
+                                        streamingContentState.value = buffer.toString()
+                                    }
+                                    is StreamEvent.Completed -> {
+                                        watchdogJob?.cancel()
+                                        if (buffer.toString().isNotBlank()) {
+                                            attemptSuccess = true
+                                            completedEvent = event
+                                        } else {
+                                            attemptFailed = true
+                                            lastErrorMessage = "No reply received from ${candidateModel.displayName}."
+                                            cooldownTracker.recordFailure(candidateProvider.id)
+                                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                            analyticsRepository.recordRequest(
+                                                RequestLog(
+                                                    requestId = requestId,
+                                                    conversationId = convId,
+                                                    messageId = null,
+                                                    providerId = candidateProvider.id,
+                                                    modelId = candidateModel.id,
+                                                    apiKeyAlias = activeAlias,
+                                                    requestTimestamp = requestStart,
+                                                    completionTimestamp = System.currentTimeMillis(),
+                                                    inputTokens = null,
+                                                    outputTokens = null,
+                                                    totalTokens = null,
+                                                    status = RequestStatus.FAILED,
+                                                    errorCategory = ErrorCategory.MODEL_UNAVAILABLE,
+                                                    routingMode = decision.mode,
+                                                    routingReason = activeReason,
+                                                    retryCount = attemptIdx,
+                                                    fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
+                                                )
+                                            )
+                                        }
+                                    }
+                                    is StreamEvent.Error -> {
+                                        watchdogJob?.cancel()
+                                        attemptFailed = true
+                                        lastErrorMessage = event.message
+                                        cooldownTracker.recordFailure(candidateProvider.id)
+                                        modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                        analyticsRepository.recordRequest(
+                                            RequestLog(
+                                                requestId = requestId,
+                                                conversationId = convId,
+                                                messageId = null,
+                                                providerId = candidateProvider.id,
+                                                modelId = candidateModel.id,
+                                                apiKeyAlias = activeAlias,
+                                                requestTimestamp = requestStart,
+                                                completionTimestamp = System.currentTimeMillis(),
+                                                inputTokens = null,
+                                                outputTokens = null,
+                                                totalTokens = null,
+                                                status = RequestStatus.FAILED,
+                                                errorCategory = event.category,
+                                                routingMode = decision.mode,
+                                                routingReason = activeReason,
+                                                retryCount = attemptIdx,
+                                                fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                            }
-                            is StreamEvent.Error -> {
-                                attemptFailed = true
-                                lastErrorMessage = event.message
-                                cooldownTracker.recordFailure(candidateProvider.id)
-                                modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
-                                analyticsRepository.recordRequest(
-                                    RequestLog(
-                                        requestId = requestId,
-                                        conversationId = convId,
-                                        messageId = null,
-                                        providerId = candidateProvider.id,
-                                        modelId = candidateModel.id,
-                                        apiKeyAlias = activeAlias,
-                                        requestTimestamp = requestStart,
-                                        completionTimestamp = System.currentTimeMillis(),
-                                        inputTokens = null,
-                                        outputTokens = null,
-                                        totalTokens = null,
-                                        status = RequestStatus.FAILED,
-                                        errorCategory = event.category,
-                                        routingMode = decision.mode,
-                                        routingReason = activeReason,
-                                        retryCount = attemptIdx,
-                                        fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
-                                    )
-                                )
                             }
                         }
+
+                        if (ttftTimeoutMs != null) {
+                            watchdogJob = launch {
+                                delay(ttftTimeoutMs)
+                                if (firstTokenTime == null && !attemptSuccess && !attemptFailed) {
+                                    timedOut = true
+                                    autoSwitchStatusState.value = "Slow response detected..."
+                                    collectJob.cancel()
+                                }
+                            }
+                        }
+
+                        collectJob.join()
+                        watchdogJob?.cancel()
+                    }
+
+                    if (timedOut && !attemptSuccess) {
+                        attemptFailed = true
+                        val secLabel = String.format("%.1fs", (ttftTimeoutMs ?: 3000L) / 1000.0)
+                        lastErrorMessage = "${candidateModel.displayName} exceeded $secLabel TTFT timeout."
+                        cooldownTracker.recordModelTimeout(candidateModel.id, candidateProvider.id)
+                        analyticsRepository.recordRequest(
+                            RequestLog(
+                                requestId = requestId,
+                                conversationId = convId,
+                                messageId = null,
+                                providerId = candidateProvider.id,
+                                modelId = candidateModel.id,
+                                apiKeyAlias = activeAlias,
+                                requestTimestamp = requestStart,
+                                completionTimestamp = System.currentTimeMillis(),
+                                inputTokens = null,
+                                outputTokens = null,
+                                totalTokens = null,
+                                status = RequestStatus.TIMEOUT,
+                                errorCategory = ErrorCategory.TIMEOUT,
+                                routingMode = decision.mode,
+                                routingReason = activeReason,
+                                retryCount = attemptIdx,
+                                fallbackFromModelId = if (attemptIdx > 0) decision.selectedModel.id else null
+                            )
+                        )
                     }
 
                     if (!attemptSuccess && !attemptFailed) {
@@ -615,6 +704,7 @@ class ChatViewModel @Inject constructor(
                         )
 
                         cooldownTracker.recordSuccess(candidateProvider.id)
+                        cooldownTracker.recordModelSuccess(candidateModel.id, candidateProvider.id)
                         errorBannerState.value = null
 
                         if (!settings.privacyModeEnabled) {
@@ -795,6 +885,7 @@ class ChatViewModel @Inject constructor(
                 }
                 isStreamingState.value = false
                 streamingContentState.value = ""
+                autoSwitchStatusState.value = null
             }
         }
     }

@@ -367,6 +367,14 @@ fun ChatScreen(
                 if (state.isStreaming) {
                     item(key = "streaming_bubble") {
                         LiquidGlassCard(elevated = true) {
+                            state.autoSwitchStatus?.let { statusText ->
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(bottom = 6.dp)
+                                )
+                            }
                             MarkdownText(
                                 markdown = state.streamingContent.ifEmpty { "Thinking..." }
                             )

@@ -89,7 +89,7 @@ class ModelRouter @Inject constructor(
             val capabilityScore = computeCapabilityScore(model, taskCategory)
             val reliabilityScore = computeReliabilityScore(perf)
 
-            val totalScore = when (mode) {
+            val baseScore = when (mode) {
                 RoutingMode.FASTEST -> speedScore * 0.75 + reliabilityScore * 0.25
                 RoutingMode.FREE_ONLY -> capabilityScore * 0.45 + speedScore * 0.30 + reliabilityScore * 0.25
                 RoutingMode.ECONOMICAL -> costScore * 0.75 + reliabilityScore * 0.25
@@ -102,6 +102,7 @@ class ModelRouter @Inject constructor(
                         reliabilityScore * weights.reliabilityWeight
                 }
             }
+            val totalScore = (baseScore - cooldownTracker.timeoutPenalty(model.id, model.providerId)).coerceAtLeast(0.01)
             Triple(model, totalScore, perf == null)
         }.sortedByDescending { it.second }
 
@@ -137,7 +138,11 @@ class ModelRouter @Inject constructor(
 
     private fun computeSpeedScore(perf: ModelPerformanceEntity?): Double {
         val latency = perf?.avgLatencyMs ?: 3000.0
-        return (1.0 - (latency / 10_000.0)).coerceIn(0.05, 1.0)
+        val latencyScore = (1.0 - (latency / 10_000.0)).coerceIn(0.05, 1.0)
+        val ttft = perf?.avgTtftMs
+        if (ttft == null || ttft <= 0.0) return latencyScore
+        val ttftScore = (1.0 - (ttft / 6_000.0)).coerceIn(0.05, 1.0)
+        return ttftScore * 0.60 + latencyScore * 0.40
     }
 
     private fun computeCostScore(model: ModelInfo, providerType: ProviderType?): Double {

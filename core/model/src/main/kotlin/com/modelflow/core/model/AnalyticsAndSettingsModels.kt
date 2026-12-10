@@ -3,7 +3,8 @@ package com.modelflow.core.model
 enum class RequestStatus {
     SUCCESS,
     FAILED,
-    CANCELLED
+    CANCELLED,
+    TIMEOUT
 }
 
 enum class ErrorCategory {
@@ -71,6 +72,19 @@ enum class ThemeMode {
     SYSTEM, LIGHT, DARK
 }
 
+enum class AutoSwitchTimeoutPreset(
+    val displayName: String,
+    val fixedTimeoutMs: Long,
+    val subtitle: String
+) {
+    ULTRA_FAST("Ultra Fast", 2_000L, "2s TTFT timeout"),
+    FAST("Fast", 3_000L, "3s TTFT timeout (Default)"),
+    BALANCED("Balanced", 5_000L, "5s TTFT timeout"),
+    PATIENT("Patient", 10_000L, "10s TTFT timeout"),
+    ADAPTIVE("Adaptive", 0L, "Auto-calculated per model & prompt"),
+    CUSTOM("Custom", 0L, "User-defined TTFT timeout")
+}
+
 enum class GlassIntensity(val alphaMultiplier: Float, val blurRadiusDp: Float) {
     SUBTLE(0.75f, 12f),
     BALANCED(1.0f, 20f),
@@ -89,6 +103,10 @@ data class AppSettings(
     val defaultSystemPrompt: String = "",
     val streamingEnabled: Boolean = true,
     val autoFallbackEnabled: Boolean = true,
+    val smartAutoSwitchEnabled: Boolean = true,
+    val autoSwitchTimeoutPreset: AutoSwitchTimeoutPreset = AutoSwitchTimeoutPreset.FAST,
+    val customAutoSwitchTimeoutMs: Long = 4_000L,
+    val maxAutoFallbackAttempts: Int = 3,
     val requestTimeoutSeconds: Int = 60,
     val privacyModeEnabled: Boolean = false,
     val blockScreenshots: Boolean = false,
