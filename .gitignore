@@ -11,3 +11,6 @@ captures/
 .cxx/
 *.keystore
 !debug.keystore
+
+core/local-llm/src/main/cpp/llama.cpp/
+core/local-llm/.cxx/
