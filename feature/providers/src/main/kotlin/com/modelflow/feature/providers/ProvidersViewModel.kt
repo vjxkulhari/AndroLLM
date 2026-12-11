@@ -21,6 +21,9 @@ import com.modelflow.core.security.ApiKeyVault
 import com.modelflow.core.security.KeystoreCryptoManager
 import com.modelflow.core.security.SettingsDataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +60,15 @@ data class PreviewModelFetchState(
     val hasFetched: Boolean = false
 )
 
+enum class ProviderInitState {
+    Idle,
+    InitializingProviders,
+    FetchingModels,
+    SavingModels,
+    Ready,
+    Error
+}
+
 data class ProvidersUiState(
     val providers: List<ProviderInfo> = emptyList(),
     val keylessProviders: List<ProviderInfo> = emptyList(),
@@ -65,6 +77,10 @@ data class ProvidersUiState(
     val testingProviderId: String? = null,
     val testingSearchProvider: SearchProviderType? = null,
     val isTestingAll: Boolean = false,
+    val isInitializingProviders: Boolean = false,
+    val isAddingProviderModels: Boolean = false,
+    val initState: ProviderInitState = ProviderInitState.Idle,
+    val initError: String? = null,
     val testReport: ProviderTestReport? = null,
     val previewFetch: PreviewModelFetchState = PreviewModelFetchState(),
     val parallelSearchEnabled: Boolean = true,
@@ -87,6 +103,10 @@ class ProvidersViewModel @Inject constructor(
     private val testingProviderId = MutableStateFlow<String?>(null)
     private val testingSearchProvider = MutableStateFlow<SearchProviderType?>(null)
     private val isTestingAll = MutableStateFlow(false)
+    private val isInitializingProvidersState = MutableStateFlow(false)
+    private val isAddingProviderModelsState = MutableStateFlow(false)
+    private val initStateFlow = MutableStateFlow(ProviderInitState.Idle)
+    private val initErrorFlow = MutableStateFlow<String?>(null)
     private val testReport = MutableStateFlow<ProviderTestReport?>(null)
     private val previewFetch = MutableStateFlow(PreviewModelFetchState())
     private val statusMessage = MutableStateFlow<String?>(null)
@@ -156,6 +176,10 @@ class ProvidersViewModel @Inject constructor(
             testingProviderId = testingId,
             testingSearchProvider = testingSearch,
             isTestingAll = testingAll,
+            isInitializingProviders = isInitializingProvidersState.value,
+            isAddingProviderModels = isAddingProviderModelsState.value,
+            initState = initStateFlow.value,
+            initError = initErrorFlow.value,
             testReport = report,
             previewFetch = preview,
             parallelSearchEnabled = settings.parallelSearchEnabled,
@@ -169,37 +193,83 @@ class ProvidersViewModel @Inject constructor(
         seedDefaultProviders()
     }
 
+    fun retryInitialization() {
+        seedDefaultProviders()
+    }
+
     private fun seedDefaultProviders() {
         viewModelScope.launch {
-            val deletedIds = settingsDataStore.settingsFlow.first().deletedDefaultProviderIds
-            val defaults = ProviderType.entries
-                .filter { it.id !in deletedIds }
-                .map { type ->
-                    ProviderEntity(
-                        id = type.id,
-                        type = type.id,
-                        displayName = type.displayName,
-                        baseUrl = type.defaultBaseUrl,
-                        isEnabled = true,
-                        connectionStatus = ConnectionStatus.DISCONNECTED.name,
-                        availableModelsCount = 0,
-                        lastSuccessfulRequestAt = null
-                    )
-                }
-            providerDao.insertProvidersIfAbsent(defaults)
-
-            ProviderType.entries
-                .filter { !it.requiresApiKey && it.id !in deletedIds }
-                .forEach { type ->
-                    val provider = providerDao.getProvider(type.id)
-                    val existing = modelDao.getModelsForProvider(type.id)
-                    val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
-                        (type == ProviderType.AI_HORDE && existing.size > 6) ||
-                        (type == ProviderType.OVH_AI && existing.size > 5)
-                    if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
-                        testAndDiscoverModels(type.id)
+            val settings = settingsDataStore.settingsFlow.first()
+            val shouldShowLoading = !settings.providersInitialized
+            if (shouldShowLoading) {
+                initErrorFlow.value = null
+                initStateFlow.value = ProviderInitState.InitializingProviders
+                isInitializingProvidersState.value = true
+            }
+            try {
+                val deletedIds = settings.deletedDefaultProviderIds
+                val defaults = ProviderType.entries
+                    .filter { it.id !in deletedIds }
+                    .map { type ->
+                        ProviderEntity(
+                            id = type.id,
+                            type = type.id,
+                            displayName = type.displayName,
+                            baseUrl = type.defaultBaseUrl,
+                            isEnabled = true,
+                            connectionStatus = ConnectionStatus.DISCONNECTED.name,
+                            availableModelsCount = 0,
+                            lastSuccessfulRequestAt = null
+                        )
                     }
+                providerDao.insertProvidersIfAbsent(defaults)
+
+                if (shouldShowLoading) {
+                    initStateFlow.value = ProviderInitState.FetchingModels
+                    coroutineScope {
+                        ProviderType.entries
+                            .filter { !it.requiresApiKey && it.id !in deletedIds }
+                            .map { type ->
+                                async {
+                                    val provider = providerDao.getProvider(type.id)
+                                    val existing = modelDao.getModelsForProvider(type.id)
+                                    val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
+                                        (type == ProviderType.AI_HORDE && existing.size > 6) ||
+                                        (type == ProviderType.OVH_AI && existing.size > 5)
+                                    if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
+                                        testAndDiscoverModels(type.id)
+                                    }
+                                }
+                            }
+                            .awaitAll()
+                    }
+                    initStateFlow.value = ProviderInitState.SavingModels
+                    settingsDataStore.updateSettings { it.copy(providersInitialized = true, onboardingCompleted = true) }
+                    initStateFlow.value = ProviderInitState.Ready
+                } else {
+                    ProviderType.entries
+                        .filter { !it.requiresApiKey && it.id !in deletedIds }
+                        .forEach { type ->
+                            val provider = providerDao.getProvider(type.id)
+                            val existing = modelDao.getModelsForProvider(type.id)
+                            val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
+                                (type == ProviderType.AI_HORDE && existing.size > 6) ||
+                                (type == ProviderType.OVH_AI && existing.size > 5)
+                            if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
+                                launch { testAndDiscoverModels(type.id) }
+                            }
+                        }
                 }
+            } catch (e: Exception) {
+                if (shouldShowLoading) {
+                    initErrorFlow.value = e.message ?: "Failed to initialize default providers."
+                    initStateFlow.value = ProviderInitState.Error
+                }
+            } finally {
+                if (shouldShowLoading) {
+                    isInitializingProvidersState.value = false
+                }
+            }
         }
     }
 

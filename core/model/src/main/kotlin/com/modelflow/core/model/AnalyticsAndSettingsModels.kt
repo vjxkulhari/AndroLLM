@@ -102,8 +102,6 @@ data class AppSettings(
     val maxOutputTokens: Int = 4096,
     val defaultSystemPrompt: String = "",
     val streamingEnabled: Boolean = true,
-    val autoFallbackEnabled: Boolean = true,
-    val smartAutoSwitchEnabled: Boolean = true,
     val autoSwitchTimeoutPreset: AutoSwitchTimeoutPreset = AutoSwitchTimeoutPreset.FAST,
     val customAutoSwitchTimeoutMs: Long = 4_000L,
     val maxAutoFallbackAttempts: Int = 3,
@@ -112,9 +110,12 @@ data class AppSettings(
     val blockScreenshots: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val providersInitialized: Boolean = false,
     val playgroundWebSearchEnabled: Boolean = false,
     val playgroundSearchProviderId: String = "auto",
     val parallelSearchEnabled: Boolean = true,
     val keenableSearchEnabled: Boolean = true,
-    val deletedDefaultProviderIds: Set<String> = emptySet()
+    val deletedDefaultProviderIds: Set<String> = emptySet(),
+    val isOfflineMode: Boolean = false,
+    val selectedOfflineModelId: String? = null
 )

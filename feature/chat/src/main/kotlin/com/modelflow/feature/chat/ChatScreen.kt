@@ -1,5 +1,14 @@
 package com.modelflow.feature.chat
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.modelflow.core.designsystem.components.LiquidGlassPillButton
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
@@ -14,6 +23,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +50,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.animation.animateContentSize
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -46,12 +59,19 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -112,6 +132,9 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var attachedUri by remember { mutableStateOf<Uri?>(null) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var showOfflineCatalogOverlay by remember { mutableStateOf(false) }
+    val hasDownloadedOfflineModel = state.offlineModels.any { it.isDownloaded }
+    val showOfflineCatalog = state.isOfflineMode && showOfflineCatalogOverlay
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var isRecordingVoice by remember { mutableStateOf(false) }
@@ -149,16 +172,41 @@ fun ChatScreen(
         }
     }
 
+    val voiceActivityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isRecordingVoice = false
+        val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!text.isNullOrBlank()) {
+            inputText = if (baseTextBeforeVoice.isBlank()) text else "$baseTextBeforeVoice $text"
+        }
+    }
+
     fun startInlineVoiceRecognition() {
-        val recognizer = speechRecognizer ?: return
-        baseTextBeforeVoice = inputText
+        baseTextBeforeVoice = inputText.trim()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            runCatching { voiceActivityLauncher.launch(intent) }
+            return
+        }
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { isRecordingVoice = true }
+            override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { isRecordingVoice = false }
-            override fun onError(error: Int) { isRecordingVoice = false }
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                isRecordingVoice = false
+                runCatching { recognizer.destroy() }
+                // Fallback to system speech dialog if inline recognizer fails
+                runCatching { voiceActivityLauncher.launch(intent) }
+            }
             override fun onResults(results: Bundle?) {
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!text.isNullOrBlank()) {
@@ -174,11 +222,6 @@ fun ChatScreen(
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        }
         isRecordingVoice = true
         recognizer.startListening(intent)
     }
@@ -278,25 +321,96 @@ fun ChatScreen(
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                     .padding(bottom = if (isImeVisible) 6.dp else 96.dp)
             ) {
-            // Minimal Chat Header (History + Title + New Chat)
-            Row(
+            // Floating Pill-Shaped Liquid Glass Top Navbar
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .animateContentSize(),
+                shape = CircleShape,
+                color = palette.glassSurface,
+                border = BorderStroke(1.dp, palette.glassBorder)
             ) {
-                IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                    Icon(Icons.Rounded.History, contentDescription = "Chat History", tint = palette.primaryText)
-                }
-                Text(
-                    text = "Chat",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.primaryText
-                )
-                IconButton(onClick = { viewModel.startNewChat() }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = palette.primaryText)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { scope.launch { drawerState.open() } },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.History,
+                            contentDescription = "Chat History",
+                            tint = palette.primaryText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    OnlineOfflineSegmentedSlider(
+                        isOffline = state.isOfflineMode,
+                        onToggle = {
+                            showOfflineCatalogOverlay = false
+                            viewModel.setOfflineMode(it)
+                        }
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (state.isOfflineMode) {
+                            Surface(
+                                onClick = { showOfflineCatalogOverlay = !showOfflineCatalogOverlay },
+                                shape = CircleShape,
+                                color = if (showOfflineCatalogOverlay) palette.accent.copy(alpha = 0.22f) else palette.glassSurface,
+                                border = BorderStroke(1.dp, if (showOfflineCatalogOverlay) palette.accent else palette.glassBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Inventory2,
+                                        contentDescription = "Add Model",
+                                        tint = if (showOfflineCatalogOverlay) palette.accent else palette.primaryText,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Add Model",
+                                        color = if (showOfflineCatalogOverlay) palette.accent else palette.primaryText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                showOfflineCatalogOverlay = false
+                                viewModel.startNewChat()
+                            },
+                            shape = CircleShape,
+                            color = palette.accent.copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "New Chat",
+                                    tint = palette.primaryText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -383,6 +497,65 @@ fun ChatScreen(
                 }
             }
 
+            if (showOfflineCatalog) {
+                val ggufImportLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        val fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "custom-model.gguf" } ?: "custom-model.gguf"
+                        android.widget.Toast.makeText(context, "Selected GGUF: $fileName", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                Dialog(
+                    onDismissRequest = { showOfflineCatalogOverlay = false },
+                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth(0.92f)
+                            .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.80f),
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.glassSurface.copy(alpha = 0.95f),
+                        border = BorderStroke(1.dp, palette.glassBorder),
+                        shadowElevation = 12.dp
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Model Download Manager",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.primaryText
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { ggufImportLauncher.launch(arrayOf("*/*")) }) {
+                                        Text("Import Model")
+                                    }
+                                    TextButton(onClick = { showOfflineCatalogOverlay = false }) {
+                                        Text("Close")
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OfflineCatalogSection(
+                                models = state.offlineModels,
+                                onDownload = { viewModel.downloadOfflineModel(it) },
+                                onUseModel = {
+                                    viewModel.selectOfflineModel(it)
+                                    showOfflineCatalogOverlay = false
+                                },
+                                onDeleteModel = { viewModel.deleteOfflineModel(it) },
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!showOfflineCatalog) {
             // Floating Liquid Glass Composer (Input on top, + / Model / Auto / Mic / Send on bottom)
             LiquidGlassCard(
                 modifier = Modifier
@@ -452,14 +625,85 @@ fun ChatScreen(
                             )
                         }
 
+                        if (state.isOfflineMode) {
+                            val downloadedModels = state.offlineModels.filter { it.isDownloaded }
+                            var showLocalMenu by remember { mutableStateOf(false) }
+                            Box(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { showLocalMenu = true }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Memory,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(5.dp))
+                                    Text(
+                                        text = state.selectedOfflineModel?.name ?: "Select Local Model",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.primaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = palette.secondaryText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showLocalMenu,
+                                    onDismissRequest = { showLocalMenu = false }
+                                ) {
+                                    if (downloadedModels.isEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Download Models") },
+                                            onClick = {
+                                                showLocalMenu = false
+                                                showOfflineCatalogOverlay = true
+                                            }
+                                        )
+                                    } else {
+                                        downloadedModels.forEach { item ->
+                                            val isSelected = state.selectedOfflineModel?.id == item.model.id
+                                            val sizeMb = (item.model.downloadSizeBytes / (1024.0 * 1024.0)).toInt()
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (isSelected) "✓ ${item.model.name} ($sizeMb MB)" else "${item.model.name} ($sizeMb MB)",
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                },
+                                                onClick = {
+                                                    viewModel.selectOfflineModel(item.model)
+                                                    showLocalMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         val isAuto = state.routingMode != RoutingMode.MANUAL
 
-                        // Language Model selector (constrained with weight(1f) so Auto, Mic, Send never overflow)
+                        // Language Model selector (tapping switches to MANUAL and opens constrained picker)
                         Box(modifier = Modifier.weight(1f)) {
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable(enabled = !isAuto) { showModelMenu = true }
+                                    .clickable {
+                                        if (isAuto) {
+                                            viewModel.setRoutingMode(RoutingMode.MANUAL)
+                                        }
+                                        showModelMenu = true
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -486,59 +730,101 @@ fun ChatScreen(
                                 )
                             }
 
-                            var chatModelSearch by remember { mutableStateOf("") }
-                            var showChatModelSuggestions by remember { mutableStateOf(false) }
-                            DropdownMenu(
-                                expanded = showModelMenu,
-                                onDismissRequest = {
-                                    showModelMenu = false
-                                    chatModelSearch = ""
-                                    showChatModelSuggestions = false
-                                }
-                            ) {
-                                if (state.groupedModels.isEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("No models synced yet") },
-                                        onClick = { showModelMenu = false }
-                                    )
-                                } else {
-                                    OutlinedTextField(
-                                        value = chatModelSearch,
-                                        onValueChange = {
-                                            chatModelSearch = it
-                                            showChatModelSuggestions = true
-                                        },
-                                        placeholder = { Text("Search model...") },
-                                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                        shape = RoundedCornerShape(16.dp),
-                                        singleLine = true,
+                            if (showModelMenu) {
+                                val maxSheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.50f
+                                var chatModelSearch by remember { mutableStateOf("") }
+                                Dialog(
+                                    onDismissRequest = {
+                                        showModelMenu = false
+                                        chatModelSearch = ""
+                                    },
+                                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                                ) {
+                                    Surface(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            .onFocusChanged { if (it.isFocused) showChatModelSuggestions = true }
-                                    )
-                                    if (showChatModelSuggestions || chatModelSearch.isNotBlank()) {
-                                        val cq = chatModelSearch.trim().lowercase()
-                                        val filteredChatModels = state.groupedModels.filter {
-                                            cq.isEmpty() ||
-                                                it.representative.displayName.lowercase().contains(cq) ||
-                                                it.representative.id.lowercase().contains(cq)
-                                        }
-                                        filteredChatModels.forEach { group ->
-                                            val label = if (group.providerCount > 1) {
-                                                "${group.representative.displayName} (${group.providerCount} providers)"
-                                            } else {
-                                                group.representative.displayName
-                                            }
-                                            DropdownMenuItem(
-                                                text = { Text(label) },
-                                                onClick = {
-                                                    viewModel.selectManualModel(group.representative)
-                                                    showModelMenu = false
-                                                    chatModelSearch = ""
-                                                    showChatModelSuggestions = false
-                                                }
+                                            .fillMaxWidth(0.90f)
+                                            .heightIn(max = maxSheetHeight),
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = palette.glassSurface.copy(alpha = 0.90f),
+                                        border = BorderStroke(1.dp, palette.glassBorder),
+                                        shadowElevation = 12.dp
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            OutlinedTextField(
+                                                value = chatModelSearch,
+                                                onValueChange = { chatModelSearch = it },
+                                                placeholder = { Text("Search model...") },
+                                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                trailingIcon = {
+                                                    if (chatModelSearch.isNotEmpty()) {
+                                                        IconButton(onClick = { chatModelSearch = "" }) {
+                                                            Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(16.dp),
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(palette.glassSurface.copy(alpha = 0.90f), RoundedCornerShape(16.dp))
                                             )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            val cq = chatModelSearch.trim().lowercase()
+                                            val filteredChatModels = state.groupedModels.filter {
+                                                cq.isEmpty() ||
+                                                    it.representative.displayName.lowercase().contains(cq) ||
+                                                    it.representative.id.lowercase().contains(cq)
+                                            }
+                                            if (filteredChatModels.isEmpty()) {
+                                                Text(
+                                                    text = if (state.groupedModels.isEmpty()) "No models synced yet" else "No models match \"$chatModelSearch\"",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = palette.secondaryText,
+                                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                                                )
+                                            } else {
+                                                LazyColumn(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .weight(1f, fill = false),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    items(filteredChatModels, key = { it.representative.id + it.representative.providerId }) { group ->
+                                                        val isSelected = state.selectedModel?.id == group.representative.id &&
+                                                            state.selectedModel?.providerId == group.representative.providerId
+                                                        val label = if (group.providerCount > 1) {
+                                                            "${group.representative.displayName} (${group.providerCount} providers)"
+                                                        } else {
+                                                            group.representative.displayName
+                                                        }
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(
+                                                                    if (isSelected) palette.accent.copy(alpha = 0.18f)
+                                                                    else Color.Transparent
+                                                                )
+                                                                .clickable {
+                                                                    viewModel.selectManualModel(group.representative)
+                                                                    showModelMenu = false
+                                                                    chatModelSearch = ""
+                                                                }
+                                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = label,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                                color = if (isSelected) palette.accent else palette.primaryText,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -564,6 +850,7 @@ fun ChatScreen(
                                 fontWeight = if (isAuto) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (isAuto) palette.accent else palette.secondaryText
                             )
+                        }
                         }
 
                         // Inline Voice command button (no separate popup screen)
@@ -603,6 +890,8 @@ fun ChatScreen(
                         Spacer(modifier = Modifier.size(4.dp))
 
                         // Send / Stop button
+                        val canSend = inputText.isNotBlank() &&
+                            (!state.isOfflineMode || (state.selectedOfflineModel != null && !state.isLoadingOfflineModel))
                         if (state.isStreaming) {
                             IconButton(
                                 onClick = { viewModel.stopGeneration() },
@@ -621,17 +910,18 @@ fun ChatScreen(
                                     attachedUri = null
                                     viewModel.sendMessage(text)
                                 },
-                                enabled = inputText.isNotBlank(),
+                                enabled = canSend,
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(if (inputText.isNotBlank()) palette.accent else palette.glassBorder)
+                                    .background(if (canSend) palette.accent else palette.glassBorder)
                             ) {
                                 Icon(Icons.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -692,5 +982,227 @@ private fun ChatMessageBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OnlineOfflineSegmentedSlider(
+    isOffline: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val palette = LocalLiquidGlassPalette.current
+    Surface(
+        shape = CircleShape,
+        color = palette.glassSurface,
+        border = BorderStroke(1.dp, palette.glassBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            listOf(false to "Online", true to "Offline").forEach { (offlineOption, label) ->
+                val selected = isOffline == offlineOption
+                Surface(
+                    onClick = { onToggle(offlineOption) },
+                    shape = CircleShape,
+                    color = if (selected) palette.accent.copy(alpha = 0.28f) else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)) else null
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (offlineOption) Icons.Rounded.WifiOff else Icons.Rounded.Wifi,
+                            contentDescription = label,
+                            tint = if (selected) palette.primaryText else palette.secondaryText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) palette.primaryText else palette.secondaryText
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineCatalogSection(
+    models: List<OfflineModelUiItem>,
+    onDownload: (com.modelflow.core.locallm.OfflineCatalogModel) -> Unit,
+    onUseModel: (com.modelflow.core.locallm.OfflineCatalogModel) -> Unit,
+    onDeleteModel: (com.modelflow.core.locallm.OfflineCatalogModel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalLiquidGlassPalette.current
+    var detailsItem by remember { mutableStateOf<OfflineModelUiItem?>(null) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(models, key = { it.model.id }) { item ->
+            val m = item.model
+            val a = item.assessment
+            val sizeMb = (m.downloadSizeBytes / (1024.0 * 1024.0)).toInt()
+            val isRecommended = a.status == com.modelflow.core.locallm.CompatibilityStatus.RECOMMENDED
+            LiquidGlassCard(
+                elevated = isRecommended,
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = m.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { detailsItem = item },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Info,
+                                    contentDescription = "Model details",
+                                    tint = palette.secondaryText,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "RAM: ${m.recommendedTotalRamGb} GB · Size: $sizeMb MB",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isRecommended) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = ModelFlowColors.Success.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Recommended",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ModelFlowColors.Success,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { detailsItem = item }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = "Model details",
+                                tint = palette.secondaryText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        val progress = item.downloadProgress
+                        if (progress != null && progress.status == com.modelflow.core.locallm.DownloadStatus.DOWNLOADING) {
+                            val pct = if (progress.totalBytes > 0) (progress.downloadedBytes * 100 / progress.totalBytes).toInt() else 0
+                            Text("$pct%", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                        } else if (item.isDownloaded) {
+                            LiquidGlassPillButton(onClick = { onUseModel(m) }) {
+                                Text("Use Model")
+                            }
+                            IconButton(onClick = { onDeleteModel(m) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = ModelFlowColors.Error, modifier = Modifier.size(18.dp))
+                            }
+                        } else {
+                            LiquidGlassPillButton(onClick = { onDownload(m) }, isPrimary = false) {
+                                Text("Download")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    detailsItem?.let { item ->
+        val m = item.model
+        val a = item.assessment
+        AlertDialog(
+            onDismissRequest = { detailsItem = null },
+            title = {
+                Column {
+                    Text(m.name, fontWeight = FontWeight.Bold)
+                    Text(m.developer, style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(m.description, style = MaterialTheme.typography.bodySmall, color = palette.primaryText)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        m.capabilities.take(4).forEach { cap ->
+                            Surface(shape = CircleShape, color = palette.accent.copy(alpha = 0.16f)) {
+                                Text(
+                                    text = cap,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = String.format(
+                            "Use Cases: %s\nParameters: %s · Quantization: %s\nDownload Size: %.0f MB · Required Storage: %.0f MB\nEstimated Min RAM: %.1f GB · Recommended RAM: %d GB\nContext Window: %d tokens · Architecture: %s\nLimitations: %s\nSource: %s",
+                            m.recommendedUseCases,
+                            m.parameterCount,
+                            m.quantization,
+                            m.downloadSizeBytes / (1024.0 * 1024.0),
+                            m.requiredFreeStorageBytes / (1024.0 * 1024.0),
+                            a.estimatedMinRamBytes / (1024.0 * 1024.0 * 1024.0),
+                            m.recommendedTotalRamGb,
+                            a.recommendedContextLength,
+                            m.architecture,
+                            m.knownLimitations,
+                            m.officialSource
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailsItem = null }) { Text("Close") }
+            }
+        )
     }
 }

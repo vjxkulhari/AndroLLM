@@ -6,6 +6,8 @@ import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderType
 import com.modelflow.core.model.TaskCategory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -60,61 +62,72 @@ class DecisionProviderAdapter @Inject constructor(
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return null
 
-        return withTimeoutOrNull(1500L) {
-            withContext(Dispatchers.IO) {
-                if (useHalX) {
-                    val halXAdvice = runCatching {
-                        val raw = executeHalX(
-                            endpoint = "${ProviderType.HAL_X.defaultBaseUrl.trimEnd('/')}/decide",
-                            apiKey = "",
-                            text = trimmed.take(1500),
-                            options = listOf("coding", "math", "reasoning", "creative", "translation", "summarization", "general")
-                        )
-                        val ans = json.parseToJsonElement(raw).jsonObject["answers"]
-                            ?.jsonObject?.get("decision")?.jsonObject
-                        val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
-                        val category = when (choice.lowercase()) {
-                            "coding" -> TaskCategory.CODING
-                            "math" -> TaskCategory.MATHEMATICS
-                            "reasoning" -> TaskCategory.REASONING
-                            "creative" -> TaskCategory.CREATIVE_WRITING
-                            "translation" -> TaskCategory.TRANSLATION
-                            "summarization" -> TaskCategory.SUMMARIZATION
-                            else -> TaskCategory.GENERAL
-                        }
-                        val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
-                        DecisionAdvice(
-                            category = category,
-                            summary = "HAL-X: ${category.displayName}$pct"
-                        )
-                    }.getOrNull()
-                    if (halXAdvice != null) return@withContext halXAdvice
-                }
+        // Fast local path for short/simple prompts: avoid unnecessary remote LLM/decision calls
+        if (trimmed.length <= 80 && !trimmed.contains("```")) {
+            return null
+        }
 
-                if (useAiSense) {
-                    return@withContext runCatching {
-                        val raw = executeAiSense(
-                            endpoint = "${ProviderType.AI_SENSE.defaultBaseUrl.trimEnd('/')}/decide",
-                            promptText = trimmed
-                        )
-                        val ans = json.parseToJsonElement(raw).jsonObject["answers"]
-                            ?.jsonObject?.get("decision")?.jsonObject
-                        val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
-                        val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
-                        val category = when (choice.lowercase()) {
-                            "coding" -> TaskCategory.CODING
-                            "qa" -> TaskCategory.REASONING
-                            else -> TaskCategory.GENERAL
+        return withTimeoutOrNull(300L) {
+            withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val halXDeferred = if (useHalX) {
+                        async {
+                            runCatching {
+                                val raw = executeHalX(
+                                    endpoint = "${ProviderType.HAL_X.defaultBaseUrl.trimEnd('/')}/decide",
+                                    apiKey = "",
+                                    text = trimmed.take(1500),
+                                    options = listOf("coding", "math", "reasoning", "creative", "translation", "summarization", "general")
+                                )
+                                val ans = json.parseToJsonElement(raw).jsonObject["answers"]
+                                    ?.jsonObject?.get("decision")?.jsonObject
+                                val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
+                                val category = when (choice.lowercase()) {
+                                    "coding" -> TaskCategory.CODING
+                                    "math" -> TaskCategory.MATHEMATICS
+                                    "reasoning" -> TaskCategory.REASONING
+                                    "creative" -> TaskCategory.CREATIVE_WRITING
+                                    "translation" -> TaskCategory.TRANSLATION
+                                    "summarization" -> TaskCategory.SUMMARIZATION
+                                    else -> TaskCategory.GENERAL
+                                }
+                                val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                                DecisionAdvice(
+                                    category = category,
+                                    summary = "HAL-X: ${category.displayName}$pct"
+                                )
+                            }.getOrNull()
                         }
-                        val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
-                        DecisionAdvice(
-                            category = category,
-                            summary = "AI SENSE: ${category.displayName}$pct"
-                        )
-                    }.getOrNull()
+                    } else null
+
+                    val aiSenseDeferred = if (useAiSense) {
+                        async {
+                            runCatching {
+                                val raw = executeAiSense(
+                                    endpoint = "${ProviderType.AI_SENSE.defaultBaseUrl.trimEnd('/')}/decide",
+                                    promptText = trimmed
+                                )
+                                val ans = json.parseToJsonElement(raw).jsonObject["answers"]
+                                    ?.jsonObject?.get("decision")?.jsonObject
+                                val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
+                                val category = when (choice.lowercase()) {
+                                    "coding" -> TaskCategory.CODING
+                                    "qa" -> TaskCategory.REASONING
+                                    else -> TaskCategory.GENERAL
+                                }
+                                val pct = confidence?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                                DecisionAdvice(
+                                    category = category,
+                                    summary = "AI SENSE: ${category.displayName}$pct"
+                                )
+                            }.getOrNull()
+                        }
+                    } else null
+
+                    halXDeferred?.await() ?: aiSenseDeferred?.await()
                 }
-                null
             }
         }
     }

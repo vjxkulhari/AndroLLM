@@ -11,6 +11,19 @@ import com.modelflow.core.database.ConversationEntity
 import com.modelflow.core.database.MessageEntity
 import com.modelflow.core.database.ModelDao
 import com.modelflow.core.database.ProviderDao
+import com.modelflow.core.locallm.CompatibilityStatus
+import com.modelflow.core.locallm.DeviceCompatibilityChecker
+import com.modelflow.core.locallm.DeviceHardwareSnapshot
+import com.modelflow.core.locallm.DownloadStatus
+import com.modelflow.core.locallm.GgufMetadataReader
+import com.modelflow.core.locallm.LocalGenerationConfig
+import com.modelflow.core.locallm.LocalLlmEngine
+import com.modelflow.core.locallm.LocalStreamEvent
+import com.modelflow.core.locallm.ModelCompatibilityAssessment
+import com.modelflow.core.locallm.ModelDownloadProgress
+import com.modelflow.core.locallm.OfflineCatalogModel
+import com.modelflow.core.locallm.OfflineModelCatalog
+import com.modelflow.core.locallm.OfflineModelDownloadManager
 import com.modelflow.core.model.ChatConversation
 import com.modelflow.core.model.ChatMessage
 import com.modelflow.core.model.ConnectionStatus
@@ -54,6 +67,13 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
+data class OfflineModelUiItem(
+    val model: OfflineCatalogModel,
+    val assessment: ModelCompatibilityAssessment,
+    val isDownloaded: Boolean,
+    val downloadProgress: ModelDownloadProgress? = null
+)
+
 data class ChatUiState(
     val activeConversationId: String? = null,
     val conversations: List<ChatConversation> = emptyList(),
@@ -65,7 +85,13 @@ data class ChatUiState(
     val isStreaming: Boolean = false,
     val streamingContent: String = "",
     val autoSwitchStatus: String? = null,
-    val errorBanner: String? = null
+    val errorBanner: String? = null,
+    val isOfflineMode: Boolean = false,
+    val offlineModels: List<OfflineModelUiItem> = emptyList(),
+    val selectedOfflineModel: OfflineCatalogModel? = null,
+    val deviceHardware: DeviceHardwareSnapshot? = null,
+    val offlineStorageUsedBytes: Long = 0L,
+    val isLoadingOfflineModel: Boolean = false
 )
 
 @HiltViewModel
@@ -83,7 +109,10 @@ class ChatViewModel @Inject constructor(
     private val cooldownTracker: ProviderCooldownTracker,
     private val analyticsRepository: AnalyticsRepository,
     private val costCalculator: CostCalculator,
-    private val decisionProviderAdapter: DecisionProviderAdapter
+    private val decisionProviderAdapter: DecisionProviderAdapter,
+    private val offlineDownloadManager: OfflineModelDownloadManager,
+    private val compatibilityChecker: DeviceCompatibilityChecker,
+    private val localLlmEngine: LocalLlmEngine
 ) : ViewModel() {
 
     private val activeConversationId = MutableStateFlow<String?>(null)
@@ -94,6 +123,39 @@ class ChatViewModel @Inject constructor(
     private val streamingContentState = MutableStateFlow("")
     private val autoSwitchStatusState = MutableStateFlow<String?>(null)
     private val errorBannerState = MutableStateFlow<String?>(null)
+    private val offlineRefreshTick = MutableStateFlow(0)
+    private val isLoadingOfflineModelState = MutableStateFlow(false)
+    private val customOfflineModels = MutableStateFlow<List<OfflineCatalogModel>>(emptyList())
+
+    private val offlineStateFlow = combine(
+        settingsDataStore.settingsFlow,
+        offlineDownloadManager.downloads,
+        offlineRefreshTick,
+        isLoadingOfflineModelState,
+        customOfflineModels
+    ) { settings, downloads, _, isLoadingModel, customModels ->
+        val snapshot = compatibilityChecker.captureSnapshot()
+        val allModels = OfflineModelCatalog.builtInModels + customModels
+        val items = allModels.map { model ->
+            val downloaded = offlineDownloadManager.isDownloaded(model)
+            OfflineModelUiItem(
+                model = model,
+                assessment = compatibilityChecker.assess(model, snapshot, downloaded),
+                isDownloaded = downloaded,
+                downloadProgress = downloads[model.id]
+            )
+        }
+        val selectedOffline = allModels.find { it.id == settings.selectedOfflineModelId }
+            ?.takeIf { offlineDownloadManager.isDownloaded(it) }
+        OfflineUiSnapshot(
+            isOfflineMode = settings.isOfflineMode,
+            items = items,
+            selectedModel = selectedOffline,
+            hardware = snapshot,
+            storageUsedBytes = offlineDownloadManager.totalStorageUsedBytes(),
+            isLoadingModel = isLoadingModel
+        )
+    }
 
     private var activeStreamJob: Job? = null
 
@@ -132,7 +194,8 @@ class ChatViewModel @Inject constructor(
         isStreamingState,
         streamingContentState,
         autoSwitchStatusState,
-        errorBannerState
+        errorBannerState,
+        offlineStateFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val convId = values[0] as String?
@@ -151,6 +214,7 @@ class ChatViewModel @Inject constructor(
         val streamText = values[7] as String
         val switchStatus = values[8] as String?
         val error = values[9] as String?
+        val offline = values[10] as OfflineUiSnapshot
 
         val models = modelEntities.map {
             ModelInfo(
@@ -236,9 +300,56 @@ class ChatViewModel @Inject constructor(
             isStreaming = streaming,
             streamingContent = streamText,
             autoSwitchStatus = switchStatus,
-            errorBanner = error
+            errorBanner = error,
+            isOfflineMode = offline.isOfflineMode,
+            offlineModels = offline.items,
+            selectedOfflineModel = offline.selectedModel,
+            deviceHardware = offline.hardware,
+            offlineStorageUsedBytes = offline.storageUsedBytes,
+            isLoadingOfflineModel = offline.isLoadingModel
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatUiState())
+
+    fun setOfflineMode(offline: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.updateSettings { it.copy(isOfflineMode = offline) }
+        }
+    }
+
+    fun downloadOfflineModel(model: OfflineCatalogModel) {
+        viewModelScope.launch {
+            offlineDownloadManager.downloadModel(model)
+            offlineRefreshTick.value++
+        }
+    }
+
+    fun deleteOfflineModel(model: OfflineCatalogModel) {
+        viewModelScope.launch {
+            if (uiState.value.selectedOfflineModel?.id == model.id) {
+                localLlmEngine.unloadModel()
+                settingsDataStore.updateSettings { it.copy(selectedOfflineModelId = null) }
+            }
+            offlineDownloadManager.deleteModel(model)
+            offlineRefreshTick.value++
+        }
+    }
+
+    fun selectOfflineModel(model: OfflineCatalogModel) {
+        viewModelScope.launch {
+            val file = offlineDownloadManager.getModelFile(model)
+            if (!file.exists()) {
+                errorBannerState.value = "Model file not downloaded yet."
+                return@launch
+            }
+            settingsDataStore.updateSettings { it.copy(selectedOfflineModelId = model.id) }
+            isLoadingOfflineModelState.value = true
+            val loadRes = localLlmEngine.loadModel(file, LocalGenerationConfig(contextLength = model.contextLength))
+            isLoadingOfflineModelState.value = false
+            loadRes.onFailure { err ->
+                errorBannerState.value = err.message ?: "Unable to load local model."
+            }
+        }
+    }
 
     fun startNewChat() {
         activeStreamJob?.cancel()
@@ -299,6 +410,113 @@ class ChatViewModel @Inject constructor(
 
         activeStreamJob = viewModelScope.launch {
             errorBannerState.value = null
+            if (uiState.value.isOfflineMode) {
+                val offlineModel = uiState.value.selectedOfflineModel
+                if (offlineModel == null) {
+                    errorBannerState.value = "Select or download an offline model first."
+                    return@launch
+                }
+                val file = offlineDownloadManager.getModelFile(offlineModel)
+                val convId = activeConversationId.value ?: java.util.UUID.randomUUID().toString().also { newId ->
+                    activeConversationId.value = newId
+                    chatDao.upsertConversation(
+                        ConversationEntity(
+                            id = newId,
+                            title = trimmed.take(48),
+                            createdAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis(),
+                            lastMessagePreview = trimmed.take(120),
+                            selectedModelId = offlineModel.id,
+                            selectedProviderId = "local",
+                            routingMode = "OFFLINE",
+                            messageCount = 1
+                        )
+                    )
+                }
+                chatDao.upsertMessage(
+                    MessageEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        conversationId = convId,
+                        role = MessageRole.USER.name,
+                        content = trimmed,
+                        timestamp = System.currentTimeMillis(),
+                        modelId = null,
+                        modelName = null,
+                        providerId = null,
+                        providerName = null,
+                        inputTokens = null,
+                        outputTokens = null,
+                        totalTokens = null,
+                        cachedTokens = null,
+                        reasoningTokens = null,
+                        isTokenUsageEstimated = false,
+                        responseTimeMs = null,
+                        timeToFirstTokenMs = null,
+                        tokensPerSecond = null,
+                        estimatedCostUsd = null,
+                        routingMode = null,
+                        routingReason = null,
+                        isError = false,
+                        errorMessage = null
+                    )
+                )
+                isStreamingState.value = true
+                autoSwitchStatusState.value = "Loading ${offlineModel.name}..."
+                val loadRes = if (localLlmEngine.loadedModel() != file.absolutePath) {
+                    localLlmEngine.loadModel(file, LocalGenerationConfig(contextLength = offlineModel.contextLength))
+                } else Result.success(0L)
+                if (loadRes.isFailure) {
+                    isStreamingState.value = false
+                    autoSwitchStatusState.value = null
+                    errorBannerState.value = loadRes.exceptionOrNull()?.message ?: "Failed to load local model."
+                    return@launch
+                }
+                autoSwitchStatusState.value = "Generating on-device..."
+                val buf = StringBuilder()
+                localLlmEngine.streamGenerate(trimmed, LocalGenerationConfig(contextLength = offlineModel.contextLength)).collect { ev ->
+                    when (ev) {
+                        is LocalStreamEvent.Token -> {
+                            buf.append(ev.text)
+                            streamingContentState.value = buf.toString()
+                        }
+                        is LocalStreamEvent.Completed -> Unit
+                        is LocalStreamEvent.Error -> errorBannerState.value = ev.message
+                    }
+                }
+                if (buf.isNotEmpty()) {
+                    chatDao.upsertMessage(
+                        MessageEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            conversationId = convId,
+                            role = MessageRole.ASSISTANT.name,
+                            content = buf.toString(),
+                            timestamp = System.currentTimeMillis(),
+                            modelId = offlineModel.id,
+                            modelName = offlineModel.name,
+                            providerId = "local",
+                            providerName = "On-Device",
+                            inputTokens = null,
+                            outputTokens = null,
+                            totalTokens = null,
+                            cachedTokens = null,
+                            reasoningTokens = null,
+                            isTokenUsageEstimated = false,
+                            responseTimeMs = null,
+                            timeToFirstTokenMs = null,
+                            tokensPerSecond = null,
+                            estimatedCostUsd = 0.0,
+                            routingMode = "OFFLINE",
+                            routingReason = "Local GGUF inference",
+                            isError = false,
+                            errorMessage = null
+                        )
+                    )
+                }
+                isStreamingState.value = false
+                streamingContentState.value = ""
+                autoSwitchStatusState.value = null
+                return@launch
+            }
             val settings = settingsDataStore.settingsFlow.first()
             val providers = providerDao.getAllProviders().map {
                 ProviderInfo(
@@ -314,14 +532,19 @@ class ChatViewModel @Inject constructor(
                 )
             }
             val models = uiState.value.availableModels
+            if (providers.none { it.isEnabled } || models.isEmpty()) {
+                errorBannerState.value = "No usable provider or model is ready yet. Please open the Providers page to configure or enable a provider."
+                return@launch
+            }
             val perfMap = analyticsDao.observeModelPerformance().first()
                 .associateBy { it.modelId to it.providerId }
 
             val manualPair = selectedModelOverride.value
             val effectiveManual = manualPair ?: uiState.value.selectedModel?.let { it.id to it.providerId }
             val mode = routingModeState.value
-            if (mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
-                autoSwitchStatusState.value = "Finding fastest model..."
+            val routingStartMs = System.currentTimeMillis()
+            if (mode != RoutingMode.MANUAL) {
+                autoSwitchStatusState.value = "Analyzing prompt..."
             }
             val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
             val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
@@ -511,11 +734,11 @@ class ChatViewModel @Inject constructor(
                         else ->
                             "Auto shifted from ${decision.selectedModel.displayName} to ${candidateModel.displayName} (${candidateProvider.displayName})."
                     }
-                    if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                    if (decision.mode != RoutingMode.MANUAL) {
                         autoSwitchStatusState.value = if (attemptIdx == 0) {
-                            "Connecting to ${candidateProvider.displayName}..."
+                            "Connecting to model..."
                         } else {
-                            "Switching to ${candidateModel.displayName}..."
+                            "Switching to faster model..."
                         }
                     }
 
@@ -530,7 +753,7 @@ class ChatViewModel @Inject constructor(
                     var timedOut = false
                     var completedEvent: StreamEvent.Completed? = null
 
-                    val ttftTimeoutMs = if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                    val ttftTimeoutMs = if (decision.mode != RoutingMode.MANUAL) {
                         adaptiveTimeoutCalculator.calculateTtftTimeoutMs(
                             settings = settings,
                             model = candidateModel,
@@ -557,7 +780,9 @@ class ChatViewModel @Inject constructor(
 
                     coroutineScope {
                         var watchdogJob: Job? = null
-                        val collectJob = launch {
+                        var inactivityJob: Job? = null
+                        var collectJob: Job? = null
+                        collectJob = launch {
                             adapter.streamChat(completionReq).collect { event ->
                                 when (event) {
                                     is StreamEvent.Delta -> {
@@ -565,14 +790,26 @@ class ChatViewModel @Inject constructor(
                                         if (firstTokenTime == null && buffer.toString().isNotBlank()) {
                                             firstTokenTime = System.currentTimeMillis()
                                             watchdogJob?.cancel()
-                                            if (decision.mode != RoutingMode.MANUAL && settings.smartAutoSwitchEnabled) {
+                                            if (decision.mode != RoutingMode.MANUAL) {
                                                 autoSwitchStatusState.value = "Generating response..."
+                                            }
+                                        }
+                                        if (firstTokenTime != null && event.text.isNotEmpty()) {
+                                            inactivityJob?.cancel()
+                                            inactivityJob = launch {
+                                                delay(15_000L)
+                                                if (!attemptSuccess && !attemptFailed) {
+                                                    attemptFailed = true
+                                                    lastErrorMessage = "${candidateModel.displayName} stream stalled (inactivity timeout)."
+                                                    collectJob?.cancel()
+                                                }
                                             }
                                         }
                                         streamingContentState.value = buffer.toString()
                                     }
                                     is StreamEvent.Completed -> {
                                         watchdogJob?.cancel()
+                                        inactivityJob?.cancel()
                                         if (buffer.toString().isNotBlank()) {
                                             attemptSuccess = true
                                             completedEvent = event
@@ -606,6 +843,7 @@ class ChatViewModel @Inject constructor(
                                     }
                                     is StreamEvent.Error -> {
                                         watchdogJob?.cancel()
+                                        inactivityJob?.cancel()
                                         attemptFailed = true
                                         lastErrorMessage = event.message
                                         cooldownTracker.recordFailure(candidateProvider.id)
@@ -641,14 +879,15 @@ class ChatViewModel @Inject constructor(
                                 delay(ttftTimeoutMs)
                                 if (firstTokenTime == null && !attemptSuccess && !attemptFailed) {
                                     timedOut = true
-                                    autoSwitchStatusState.value = "Slow response detected..."
-                                    collectJob.cancel()
+                                    autoSwitchStatusState.value = "Waiting for response..."
+                                    collectJob?.cancel()
                                 }
                             }
                         }
 
-                        collectJob.join()
+                        collectJob?.join()
                         watchdogJob?.cancel()
+                        inactivityJob?.cancel()
                     }
 
                     if (timedOut && !attemptSuccess) {
@@ -890,3 +1129,12 @@ class ChatViewModel @Inject constructor(
         }
     }
 }
+
+private data class OfflineUiSnapshot(
+    val isOfflineMode: Boolean,
+    val items: List<OfflineModelUiItem>,
+    val selectedModel: OfflineCatalogModel?,
+    val hardware: DeviceHardwareSnapshot,
+    val storageUsedBytes: Long,
+    val isLoadingModel: Boolean
+)

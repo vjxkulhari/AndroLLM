@@ -2,6 +2,18 @@
 
 All notable changes to **AndroLLM** are documented in this file.
 
+## [1.0.7] - 2026-12-11
+### Added
+- **On-Device Offline AI**: Dual-backend local inference supporting **Google LiteRT-LM** (`.litertlm`, GPU with automatic CPU fallback) and **llama.cpp** (`.gguf`, `libandrollm_llama.so` compiled for `arm64-v8a` and `x86_64`).
+- **Offline Model Catalog & Download Manager**: Verified `.litertlm` and `.gguf` models (`Qwen3 0.6B`, `Qwen2.5 1.5B Instruct`, `DeepSeek R1 Distill Qwen 1.5B`, `Gemma 4 E2B IT`, `Gemma 4 E4B IT`, `Gemma 3 1B`, `Llama 3.2 1B`, `Qwen3 1.7B`), compact cards, model info dialog with capability badges, and **Import Model** SAF picker.
+- **Online / Offline Mode Isolation**: Floating pill-shaped Liquid Glass top navbar with Online/Offline slider, dedicated local model picker, and `Add Model` button in Offline Mode.
+- **First-Launch Provider Initialization**: Structured concurrency initialization (`ProviderInitState`) with Liquid Glass loading dialog and readiness guard in Chat.
+
+### Fixed
+- Online Model Picker constrained to 50% screen height with synchronized Auto/Manual routing state.
+- Offline Mode user and assistant message persistence in `ChatViewModel`.
+- Voice input fallback to `RecognizerIntent.ACTION_RECOGNIZE_SPEECH`.
+
 ## [1.0.5] - 2026-12-10
 ### Added
 - **FreeModel** provider (`https://freemodel.in/v1/`).

@@ -65,7 +65,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val settings by settingsDataStore.settingsFlow.collectAsStateWithLifecycle(initialValue = AppSettings())
+            val settingsOrNull by settingsDataStore.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+            val settings = settingsOrNull ?: return@setContent
 
             LaunchedEffect(settings.blockScreenshots) {
                 if (settings.blockScreenshots) {
@@ -101,7 +102,7 @@ class MainActivity : ComponentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
                         navController = navController,
-                        startDestination = if (settings.onboardingCompleted) Routes.CHAT else Routes.ONBOARDING
+                        startDestination = if (settings.onboardingCompleted) Routes.CHAT else Routes.PROVIDERS
                     ) {
                         composable(Routes.ONBOARDING) {
                             OnboardingScreen(
@@ -133,7 +134,15 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         composable(Routes.CHAT) { ChatScreen() }
-                        composable(Routes.PROVIDERS) { ProvidersScreen() }
+                        composable(Routes.PROVIDERS) {
+                            ProvidersScreen(
+                                onFirstLaunchReady = {
+                                    navController.navigate(Routes.CHAT) {
+                                        popUpTo(Routes.PROVIDERS) { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
                         composable(Routes.ANALYTICS) { AnalyticsScreen() }
                         composable(Routes.SETTINGS) { SettingsScreen() }
                         composable(Routes.MODELS) { ModelsScreen() }

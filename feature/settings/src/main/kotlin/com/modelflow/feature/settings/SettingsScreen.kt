@@ -126,10 +126,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.updateSettings { it.copy(blockScreenshots = enabled) } }
     }
 
-    fun setSmartAutoSwitchEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsDataStore.updateSettings { it.copy(smartAutoSwitchEnabled = enabled) } }
-    }
-
     fun setAutoSwitchTimeoutPreset(preset: AutoSwitchTimeoutPreset) {
         viewModelScope.launch { settingsDataStore.updateSettings { it.copy(autoSwitchTimeoutPreset = preset) } }
     }
@@ -253,68 +249,64 @@ fun SettingsScreen(
                     Text("Smart Auto Mode", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Automatically switch to a faster model if no response starts within the TTFT timeout.",
+                        "Automatically switches to a faster model in Auto Mode if no response starts within the TTFT timeout.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondaryText
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SettingToggleRow("Smart Auto Switching", settings.smartAutoSwitchEnabled, viewModel::setSmartAutoSwitchEnabled)
-                    if (settings.smartAutoSwitchEnabled) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("TTFT Timeout Preset", style = MaterialTheme.typography.labelLarge, color = palette.primaryText)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AutoSwitchTimeoutPreset.entries.forEach { preset ->
-                                LiquidGlassChip(
-                                    selected = settings.autoSwitchTimeoutPreset == preset,
-                                    onClick = { viewModel.setAutoSwitchTimeoutPreset(preset) }
-                                ) {
-                                    Text(
-                                        when (preset) {
-                                            AutoSwitchTimeoutPreset.ULTRA_FAST -> "Ultra Fast (2s)"
-                                            AutoSwitchTimeoutPreset.FAST -> "Fast (3s)"
-                                            AutoSwitchTimeoutPreset.BALANCED -> "Balanced (5s)"
-                                            AutoSwitchTimeoutPreset.PATIENT -> "Patient (10s)"
-                                            AutoSwitchTimeoutPreset.ADAPTIVE -> "Adaptive"
-                                            AutoSwitchTimeoutPreset.CUSTOM -> "Custom"
-                                        }
-                                    )
-                                }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("TTFT Timeout Preset", style = MaterialTheme.typography.labelLarge, color = palette.primaryText)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AutoSwitchTimeoutPreset.entries.forEach { preset ->
+                            LiquidGlassChip(
+                                selected = settings.autoSwitchTimeoutPreset == preset,
+                                onClick = { viewModel.setAutoSwitchTimeoutPreset(preset) }
+                            ) {
+                                Text(
+                                    when (preset) {
+                                        AutoSwitchTimeoutPreset.ULTRA_FAST -> "Ultra Fast (2s)"
+                                        AutoSwitchTimeoutPreset.FAST -> "Fast (3s)"
+                                        AutoSwitchTimeoutPreset.BALANCED -> "Balanced (5s)"
+                                        AutoSwitchTimeoutPreset.PATIENT -> "Patient (10s)"
+                                        AutoSwitchTimeoutPreset.ADAPTIVE -> "Adaptive"
+                                        AutoSwitchTimeoutPreset.CUSTOM -> "Custom"
+                                    }
+                                )
                             }
                         }
-                        if (settings.autoSwitchTimeoutPreset == AutoSwitchTimeoutPreset.CUSTOM) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            val sec = (settings.customAutoSwitchTimeoutMs / 1000f).coerceIn(1f, 30f)
-                            Text(
-                                "Custom TTFT Timeout: ${sec.toInt()}s",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.accent
-                            )
-                            Slider(
-                                value = sec,
-                                onValueChange = { viewModel.setCustomAutoSwitchTimeoutMs((it.toInt() * 1000L)) },
-                                valueRange = 1f..30f,
-                                steps = 28
-                            )
-                        }
+                    }
+                    if (settings.autoSwitchTimeoutPreset == AutoSwitchTimeoutPreset.CUSTOM) {
                         Spacer(modifier = Modifier.height(10.dp))
+                        val sec = (settings.customAutoSwitchTimeoutMs / 1000f).coerceIn(1f, 30f)
                         Text(
-                            "Max Fallback Attempts: ${settings.maxAutoFallbackAttempts}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.primaryText
+                            "Custom TTFT Timeout: ${sec.toInt()}s",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(1, 2, 3, 4, 5).forEach { count ->
-                                LiquidGlassChip(
-                                    selected = settings.maxAutoFallbackAttempts == count,
-                                    onClick = { viewModel.setMaxAutoFallbackAttempts(count) }
-                                ) {
-                                    Text("$count")
-                                }
+                        Slider(
+                            value = sec,
+                            onValueChange = { viewModel.setCustomAutoSwitchTimeoutMs((it.toInt() * 1000L)) },
+                            valueRange = 1f..30f,
+                            steps = 28
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        "Max Fallback Attempts: ${settings.maxAutoFallbackAttempts}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.primaryText
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 3, 4, 5).forEach { count ->
+                            LiquidGlassChip(
+                                selected = settings.maxAutoFallbackAttempts == count,
+                                onClick = { viewModel.setMaxAutoFallbackAttempts(count) }
+                            ) {
+                                Text("$count")
                             }
                         }
                     }

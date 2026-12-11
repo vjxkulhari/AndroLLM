@@ -94,9 +94,15 @@ import com.modelflow.core.model.SearchProviderType
 
 @Composable
 fun ProvidersScreen(
+    onFirstLaunchReady: (() -> Unit)? = null,
     viewModel: ProvidersViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(state.initState) {
+        if (state.initState == ProviderInitState.Ready) {
+            onFirstLaunchReady?.invoke()
+        }
+    }
     val palette = LocalLiquidGlassPalette.current
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedProviderForKey by remember { mutableStateOf<ProviderInfo?>(null) }
@@ -143,7 +149,7 @@ fun ProvidersScreen(
                         ) {
                             LiquidGlassPillButton(
                                 onClick = { showGetApiKeyDialog = true },
-                                isPrimary = false
+                                isPrimary = true
                             ) {
                                 Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.size(6.dp))
@@ -224,7 +230,7 @@ fun ProvidersScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.primaryText
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = "Add your first AI provider and API key to start chatting.",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -800,6 +806,60 @@ fun ProvidersScreen(
                 )
                 viewModel.clearPreviewModels()
                 selectedProviderForKey = null
+            }
+        )
+    }
+
+    if (state.isInitializingProviders || state.isAddingProviderModels) {
+        val title = if (state.isAddingProviderModels) "Loading provider models..." else "Loading providers..."
+        val subtitle = if (state.isAddingProviderModels) {
+            "Validating your API key and syncing available models."
+        } else {
+            "Setting up your default providers. Please wait."
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = palette.glassSurface.copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, palette.glassBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                        strokeWidth = 3.dp,
+                        color = palette.accent
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.primaryText,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.secondaryText,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+
+    if (state.initState == ProviderInitState.Error) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Provider Initialization Failed") },
+            text = { Text(state.initError ?: "Could not fetch default provider models. Please check your connection and retry.") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.retryInitialization() }) {
+                    Text("Retry")
+                }
             }
         )
     }

@@ -41,8 +41,6 @@ class SettingsDataStore @Inject constructor(
         val MAX_OUTPUT_TOKENS = intPreferencesKey("max_output_tokens")
         val DEFAULT_SYSTEM_PROMPT = stringPreferencesKey("default_system_prompt")
         val STREAMING_ENABLED = booleanPreferencesKey("streaming_enabled")
-        val AUTO_FALLBACK_ENABLED = booleanPreferencesKey("auto_fallback_enabled")
-        val SMART_AUTO_SWITCH_ENABLED = booleanPreferencesKey("smart_auto_switch_enabled")
         val AUTO_SWITCH_TIMEOUT_PRESET = stringPreferencesKey("auto_switch_timeout_preset")
         val CUSTOM_AUTO_SWITCH_TIMEOUT_MS = longPreferencesKey("custom_auto_switch_timeout_ms")
         val MAX_AUTO_FALLBACK_ATTEMPTS = intPreferencesKey("max_auto_fallback_attempts")
@@ -51,11 +49,14 @@ class SettingsDataStore @Inject constructor(
         val BLOCK_SCREENSHOTS = booleanPreferencesKey("block_screenshots")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val PROVIDERS_INITIALIZED = booleanPreferencesKey("providers_initialized")
         val PLAYGROUND_WEB_SEARCH_ENABLED = booleanPreferencesKey("playground_web_search_enabled")
         val PLAYGROUND_SEARCH_PROVIDER_ID = stringPreferencesKey("playground_search_provider_id")
         val PARALLEL_SEARCH_ENABLED = booleanPreferencesKey("parallel_search_enabled")
         val KEENABLE_SEARCH_ENABLED = booleanPreferencesKey("keenable_search_enabled")
         val DELETED_DEFAULT_PROVIDER_IDS = stringSetPreferencesKey("deleted_default_provider_ids")
+        val IS_OFFLINE_MODE = booleanPreferencesKey("is_offline_mode")
+        val SELECTED_OFFLINE_MODEL_ID = stringPreferencesKey("selected_offline_model_id")
 
         val DAILY_BUDGET_USD = doublePreferencesKey("daily_budget_usd")
         val MONTHLY_BUDGET_USD = doublePreferencesKey("monthly_budget_usd")
@@ -79,8 +80,6 @@ class SettingsDataStore @Inject constructor(
         maxOutputTokens = this[Keys.MAX_OUTPUT_TOKENS] ?: 4096,
         defaultSystemPrompt = this[Keys.DEFAULT_SYSTEM_PROMPT] ?: "",
         streamingEnabled = this[Keys.STREAMING_ENABLED] ?: true,
-        autoFallbackEnabled = this[Keys.AUTO_FALLBACK_ENABLED] ?: true,
-        smartAutoSwitchEnabled = this[Keys.SMART_AUTO_SWITCH_ENABLED] ?: true,
         autoSwitchTimeoutPreset = this[Keys.AUTO_SWITCH_TIMEOUT_PRESET]
             ?.let { runCatching { AutoSwitchTimeoutPreset.valueOf(it) }.getOrNull() }
             ?: AutoSwitchTimeoutPreset.FAST,
@@ -91,12 +90,15 @@ class SettingsDataStore @Inject constructor(
         blockScreenshots = this[Keys.BLOCK_SCREENSHOTS] ?: false,
         biometricLockEnabled = this[Keys.BIOMETRIC_LOCK] ?: false,
         onboardingCompleted = this[Keys.ONBOARDING_COMPLETED] ?: false,
+        providersInitialized = this[Keys.PROVIDERS_INITIALIZED] ?: false,
         playgroundWebSearchEnabled = this[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] ?: false,
         playgroundSearchProviderId = this[Keys.PLAYGROUND_SEARCH_PROVIDER_ID]
             ?.takeUnless { it == "none" } ?: "auto",
         parallelSearchEnabled = this[Keys.PARALLEL_SEARCH_ENABLED] ?: true,
         keenableSearchEnabled = this[Keys.KEENABLE_SEARCH_ENABLED] ?: true,
-        deletedDefaultProviderIds = this[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet()
+        deletedDefaultProviderIds = this[Keys.DELETED_DEFAULT_PROVIDER_IDS] ?: emptySet(),
+        isOfflineMode = this[Keys.IS_OFFLINE_MODE] ?: false,
+        selectedOfflineModelId = this[Keys.SELECTED_OFFLINE_MODEL_ID]
     )
 
     val budgetFlow: Flow<BudgetConfig> = context.settingsDataStore.data.map { prefs ->
@@ -125,8 +127,6 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.MAX_OUTPUT_TOKENS] = updated.maxOutputTokens
             prefs[Keys.DEFAULT_SYSTEM_PROMPT] = updated.defaultSystemPrompt
             prefs[Keys.STREAMING_ENABLED] = updated.streamingEnabled
-            prefs[Keys.AUTO_FALLBACK_ENABLED] = updated.autoFallbackEnabled
-            prefs[Keys.SMART_AUTO_SWITCH_ENABLED] = updated.smartAutoSwitchEnabled
             prefs[Keys.AUTO_SWITCH_TIMEOUT_PRESET] = updated.autoSwitchTimeoutPreset.name
             prefs[Keys.CUSTOM_AUTO_SWITCH_TIMEOUT_MS] = updated.customAutoSwitchTimeoutMs.coerceIn(1_000L, 60_000L)
             prefs[Keys.MAX_AUTO_FALLBACK_ATTEMPTS] = updated.maxAutoFallbackAttempts.coerceIn(1, 6)
@@ -135,11 +135,15 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.BLOCK_SCREENSHOTS] = updated.blockScreenshots
             prefs[Keys.BIOMETRIC_LOCK] = updated.biometricLockEnabled
             prefs[Keys.ONBOARDING_COMPLETED] = updated.onboardingCompleted
+            prefs[Keys.PROVIDERS_INITIALIZED] = updated.providersInitialized
             prefs[Keys.PLAYGROUND_WEB_SEARCH_ENABLED] = updated.playgroundWebSearchEnabled
             prefs[Keys.PLAYGROUND_SEARCH_PROVIDER_ID] = updated.playgroundSearchProviderId
             prefs[Keys.PARALLEL_SEARCH_ENABLED] = updated.parallelSearchEnabled
             prefs[Keys.KEENABLE_SEARCH_ENABLED] = updated.keenableSearchEnabled
             prefs[Keys.DELETED_DEFAULT_PROVIDER_IDS] = updated.deletedDefaultProviderIds
+            prefs[Keys.IS_OFFLINE_MODE] = updated.isOfflineMode
+            updated.selectedOfflineModelId?.let { prefs[Keys.SELECTED_OFFLINE_MODEL_ID] = it }
+                ?: prefs.remove(Keys.SELECTED_OFFLINE_MODEL_ID)
         }
     }
 

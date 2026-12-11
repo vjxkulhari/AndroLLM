@@ -14,8 +14,8 @@ android {
         applicationId = "com.androllm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 6
-        versionName = providers.gradleProperty("appVersionName").orNull ?: "1.0.5"
+        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 10007
+        versionName = providers.gradleProperty("appVersionName").orNull ?: "1.0.7"
     }
 
     buildTypes {
@@ -52,6 +52,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:routing"))
     implementation(project(":core:analytics"))
+    implementation(project(":core:local-llm"))
 
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:home"))

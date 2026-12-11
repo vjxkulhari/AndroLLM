@@ -27,6 +27,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:routing"))
     implementation(project(":core:analytics"))
+    implementation(project(":core:local-llm"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)

@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/vjxkulhari/AndroLLM/releases/latest"><strong>⬇ Download Latest APK (v1.0.5)</strong></a>
+    <a href="https://github.com/vjxkulhari/AndroLLM/releases/latest"><strong>⬇ Download Latest APK (v1.0.7)</strong></a>
   </p>
 </div>
 
