@@ -109,11 +109,35 @@ jobs:
           sha256sum "AndroLLM-${GITHUB_REF_NAME}.apk" > "AndroLLM-${GITHUB_REF_NAME}.apk.sha256"
           sha256sum -c "AndroLLM-${GITHUB_REF_NAME}.apk.sha256"
 
+      - name: Generate Release Notes
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || echo "")
+          {
+            echo "# What's New"
+            echo ""
+            echo "Release **AndroLLM ${GITHUB_REF_NAME}**."
+            echo ""
+            echo "## 🔧 Changes"
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..${GITHUB_REF_NAME}" --pretty=format:"- %s" --no-merges
+              echo ""
+              echo "---"
+              echo ""
+              echo "Full Changelog: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${GITHUB_REF_NAME}"
+            else
+              git log -n 20 --pretty=format:"- %s" --no-merges
+              echo ""
+              echo "---"
+              echo ""
+              echo "Full Changelog: https://github.com/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}"
+            fi
+          } > release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: AndroLLM ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: release-notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             release-artifacts/*.apk
