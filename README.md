@@ -1,5 +1,9 @@
 <div align="center">
-  <img src="docs/icon.png" alt="AndroLLM Logo" width="96" height="96" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.jpg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/icon-light.jpg" />
+    <img src="docs/icon-light.jpg" alt="AndroLLM Logo" width="96" height="96" />
+  </picture>
   <h1>AndroLLM</h1>
   <p><strong>One Workspace. Every AI Model. Complete Control.</strong></p>
   <p>
@@ -16,7 +20,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/vjxkulhari/AndroLLM/releases/latest"><strong>⬇ Download Latest APK (v1.0.7)</strong></a>
+    <a href="https://github.com/vjxkulhari/AndroLLM/releases/latest"><strong>⬇ Download Latest APK (v1.0.8)</strong></a>
   </p>
 </div>
 

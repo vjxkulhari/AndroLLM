@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import com.modelflow.core.designsystem.topSafeAreaPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -125,7 +127,7 @@ fun ProvidersScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .topSafeAreaPadding()
                     .padding(innerPadding),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -147,13 +149,20 @@ fun ProvidersScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LiquidGlassPillButton(
+                            androidx.compose.material3.Surface(
                                 onClick = { showGetApiKeyDialog = true },
-                                isPrimary = true
+                                shape = CircleShape,
+                                color = palette.secondaryAccent,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, palette.glassBorder)
                             ) {
-                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Get API Key")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Key, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Text("Get API Key", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                             LiquidGlassPillButton(
                                 onClick = { viewModel.testAllActiveProviders() },
@@ -183,11 +192,6 @@ fun ProvidersScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.primaryText
-                            )
-                            Text(
-                                text = "AES-256-GCM encrypted keys",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.secondaryText
                             )
                         }
                     }

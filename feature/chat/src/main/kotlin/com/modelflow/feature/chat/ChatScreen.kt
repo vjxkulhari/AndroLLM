@@ -1,4 +1,4 @@
-package com.modelflow.feature.chat
+﻿package com.modelflow.feature.chat
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.heightIn
@@ -35,8 +35,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -52,6 +54,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.animateContentSize
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -95,8 +99,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -117,10 +123,14 @@ import com.modelflow.core.model.MessageRole
 import com.modelflow.core.model.RoutingMode
 import kotlinx.coroutines.launch
 import com.modelflow.core.ui.MarkdownText
+import com.modelflow.core.designsystem.rememberBottomSafeAreaPadding
+import com.modelflow.core.designsystem.rememberTopSafeAreaPadding
+import com.modelflow.core.designsystem.topSafeAreaPadding
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
+    onOpenHistory: () -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -135,7 +145,6 @@ fun ChatScreen(
     var showOfflineCatalogOverlay by remember { mutableStateOf(false) }
     val hasDownloadedOfflineModel = state.offlineModels.any { it.isDownloaded }
     val showOfflineCatalog = state.isOfflineMode && showOfflineCatalogOverlay
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var isRecordingVoice by remember { mutableStateOf(false) }
     var baseTextBeforeVoice by remember { mutableStateOf("") }
@@ -242,121 +251,112 @@ fun ChatScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = palette.secondaryBackground
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Chat History",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = palette.primaryText
-                    )
-                    if (state.conversations.isEmpty()) {
-                        Text("No saved conversations yet.", color = palette.secondaryText)
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            items(state.conversations, key = { it.id }) { conv ->
-                                LiquidGlassCard(
-                                    onClick = {
-                                        viewModel.selectConversation(conv.id)
-                                        scope.launch { drawerState.close() }
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                conv.title,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = palette.primaryText
-                                            )
-                                            Text(
-                                                conv.lastMessagePreview,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.secondaryText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(onClick = { viewModel.deleteConversation(conv.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Delete,
-                                                contentDescription = "Delete conversation",
-                                                tint = ModelFlowColors.Error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ) {
-        LiquidGlassBackground {
-            val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    LiquidGlassBackground {
+        val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val bottomNavSafeArea = rememberBottomSafeAreaPadding()
+        val topSafeArea = rememberTopSafeAreaPadding()
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(bottom = if (isImeVisible) 6.dp else 96.dp)
+                    .windowInsetsPadding(WindowInsets.ime)
+                    .padding(bottom = if (isImeVisible) 4.dp else 64.dp + bottomNavSafeArea)
             ) {
-            // Floating Pill-Shaped Liquid Glass Top Navbar
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .animateContentSize(),
-                shape = CircleShape,
-                color = palette.glassSurface,
-                border = BorderStroke(1.dp, palette.glassBorder)
+            // ChatGPT-style Top Gradient Fade + 3 Independent Floating Liquid Glass Buttons
+            Box(
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(topSafeArea + 76.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = if (palette.isDark) {
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.82f),
+                                        Color.Black.copy(alpha = 0.42f),
+                                        Color.Transparent
+                                    )
+                                } else {
+                                    listOf(
+                                        palette.background.copy(alpha = 0.90f),
+                                        palette.background.copy(alpha = 0.48f),
+                                        Color.Transparent
+                                    )
+                                }
+                            )
+                        )
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .topSafeAreaPadding()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(
-                        onClick = { scope.launch { drawerState.open() } },
-                        modifier = Modifier.size(38.dp)
+                    Surface(
+                        onClick = onOpenHistory,
+                        shape = CircleShape,
+                        color = palette.glassSurface.copy(alpha = 0.72f),
+                        border = BorderStroke(0.75.dp, palette.glassBorder),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(42.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.History,
-                            contentDescription = "Chat History",
-                            tint = palette.primaryText,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.History,
+                                contentDescription = "Chat History",
+                                tint = palette.primaryText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
 
-                    OnlineOfflineSegmentedSlider(
-                        isOffline = state.isOfflineMode,
-                        onToggle = {
+                    Surface(
+                        onClick = {
                             showOfflineCatalogOverlay = false
-                            viewModel.setOfflineMode(it)
+                            viewModel.setOfflineMode(!state.isOfflineMode)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = palette.glassSurface.copy(alpha = 0.72f),
+                        border = BorderStroke(0.75.dp, palette.glassBorder),
+                        shadowElevation = 4.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isOfflineMode) Icons.Rounded.CloudOff else Icons.Rounded.Cloud,
+                                    contentDescription = if (state.isOfflineMode) "Offline Mode" else "Online Mode",
+                                    tint = if (palette.isDark) Color.White else palette.accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (state.isOfflineMode) "Offline Mode" else "Online Mode",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (palette.isDark) Color.White else palette.accent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Text(
+                                text = "Tap to change",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                    )
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -366,26 +366,17 @@ fun ChatScreen(
                             Surface(
                                 onClick = { showOfflineCatalogOverlay = !showOfflineCatalogOverlay },
                                 shape = CircleShape,
-                                color = if (showOfflineCatalogOverlay) palette.accent.copy(alpha = 0.22f) else palette.glassSurface,
-                                border = BorderStroke(1.dp, if (showOfflineCatalogOverlay) palette.accent else palette.glassBorder)
+                                color = if (showOfflineCatalogOverlay) palette.purpleContainer else palette.glassSurface.copy(alpha = 0.72f),
+                                border = BorderStroke(0.75.dp, if (showOfflineCatalogOverlay) palette.secondaryAccent else palette.glassBorder),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.size(42.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Outlined.Inventory2,
                                         contentDescription = "Add Model",
-                                        tint = if (showOfflineCatalogOverlay) palette.accent else palette.primaryText,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "Add Model",
-                                        color = if (showOfflineCatalogOverlay) palette.accent else palette.primaryText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        tint = if (showOfflineCatalogOverlay) palette.secondaryAccent else palette.primaryText,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -397,16 +388,17 @@ fun ChatScreen(
                                 viewModel.startNewChat()
                             },
                             shape = CircleShape,
-                            color = palette.accent.copy(alpha = 0.28f),
-                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
-                            modifier = Modifier.size(36.dp)
+                            color = if (palette.isDark) Color.White.copy(alpha = 0.14f) else palette.accent.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, if (palette.isDark) Color.White.copy(alpha = 0.30f) else palette.accent.copy(alpha = 0.50f)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(42.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     Icons.Rounded.Add,
                                     contentDescription = "New Chat",
-                                    tint = palette.primaryText,
-                                    modifier = Modifier.size(18.dp)
+                                    tint = if (palette.isDark) Color.White else palette.accent,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -463,6 +455,7 @@ fun ChatScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = "AndroLLM routes your prompt to the best connected model automatically.",
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.secondaryText
                                 )
@@ -677,7 +670,7 @@ fun ChatScreen(
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        text = if (isSelected) "✓ ${item.model.name} ($sizeMb MB)" else "${item.model.name} ($sizeMb MB)",
+                                                        text = if (isSelected) "âœ“ ${item.model.name} ($sizeMb MB)" else "${item.model.name} ($sizeMb MB)",
                                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                                     )
                                                 },
@@ -914,9 +907,20 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(if (canSend) palette.accent else palette.glassBorder)
+                                    .background(
+                                        if (canSend) {
+                                            if (palette.isDark) Color(0xFF7054B5) else Color(0xFF6750A4)
+                                        } else {
+                                            (if (palette.isDark) Color(0xFF7054B5) else Color(0xFF6750A4)).copy(alpha = 0.38f)
+                                        }
+                                    )
                             ) {
-                                Icon(Icons.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Rounded.Send,
+                                    contentDescription = "Send",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -925,9 +929,8 @@ fun ChatScreen(
             }
         }
     }
-    }
 }
-
+}
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessage,
@@ -937,22 +940,30 @@ private fun ChatMessageBubble(
     val isUser = message.role == MessageRole.USER
     var showMetadata by remember { mutableStateOf(false) }
 
+    val maxBubbleWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp * 0.85f
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
-        LiquidGlassCard(
-            elevated = !isUser,
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.96f)
-        ) {
-            if (isUser) {
+        if (isUser) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF673AB7),
+                modifier = Modifier.widthIn(max = maxBubbleWidth)
+            ) {
                 Text(
                     text = message.content,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = palette.primaryText
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 )
-            } else {
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
                 MarkdownText(markdown = message.content)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
@@ -1006,8 +1017,8 @@ private fun OnlineOfflineSegmentedSlider(
                 Surface(
                     onClick = { onToggle(offlineOption) },
                     shape = CircleShape,
-                    color = if (selected) palette.accent.copy(alpha = 0.28f) else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)) else null
+                    color = if (selected) palette.purpleContainer else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, palette.secondaryAccent.copy(alpha = 0.6f)) else null
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1089,7 +1100,7 @@ private fun OfflineCatalogSection(
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "RAM: ${m.recommendedTotalRamGb} GB · Size: $sizeMb MB",
+                            text = "RAM: ${m.recommendedTotalRamGb} GB Â· Size: $sizeMb MB",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.secondaryText,
                             maxLines = 1,
@@ -1182,7 +1193,7 @@ private fun OfflineCatalogSection(
                     }
                     Text(
                         text = String.format(
-                            "Use Cases: %s\nParameters: %s · Quantization: %s\nDownload Size: %.0f MB · Required Storage: %.0f MB\nEstimated Min RAM: %.1f GB · Recommended RAM: %d GB\nContext Window: %d tokens · Architecture: %s\nLimitations: %s\nSource: %s",
+                            "Use Cases: %s\nParameters: %s Â· Quantization: %s\nDownload Size: %.0f MB Â· Required Storage: %.0f MB\nEstimated Min RAM: %.1f GB Â· Recommended RAM: %d GB\nContext Window: %d tokens Â· Architecture: %s\nLimitations: %s\nSource: %s",
                             m.recommendedUseCases,
                             m.parameterCount,
                             m.quantization,

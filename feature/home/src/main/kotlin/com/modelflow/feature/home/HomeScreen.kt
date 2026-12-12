@@ -29,7 +29,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import com.modelflow.core.designsystem.rememberBottomSafeAreaPadding
+import com.modelflow.core.designsystem.topSafeAreaPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -119,7 +122,6 @@ fun HomeScreen(
     val palette = LocalLiquidGlassPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val listState = rememberLazyListState()
 
     var inputText by remember { mutableStateOf("") }
@@ -198,96 +200,15 @@ fun HomeScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = palette.secondaryBackground) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    LiquidGlassPillButton(
-                        onClick = {
-                            viewModel.startNewChat()
-                            scope.launch { drawerState.close() }
-                        },
-                        isPrimary = false,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("New chat", fontWeight = FontWeight.Medium)
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-
-                    if (state.conversations.isEmpty()) {
-                        Text(
-                            text = "No saved conversations yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.secondaryText
-                        )
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            items(state.conversations, key = { it.id }) { conv ->
-                                LiquidGlassCard(
-                                    onClick = {
-                                        viewModel.selectConversation(conv.id)
-                                        scope.launch { drawerState.close() }
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                conv.title,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = palette.primaryText
-                                            )
-                                            Text(
-                                                conv.lastMessagePreview,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = palette.secondaryText,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(onClick = { viewModel.deleteConversation(conv.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Delete,
-                                                contentDescription = "Delete conversation",
-                                                tint = ModelFlowColors.Error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ) {
-        LiquidGlassBackground {
+    LiquidGlassBackground {
             val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val bottomNavSafeArea = rememberBottomSafeAreaPadding()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(bottom = if (isImeVisible) 6.dp else 96.dp)
+                    .topSafeAreaPadding()
+                    .windowInsetsPadding(WindowInsets.ime)
+                    .padding(bottom = if (isImeVisible) 6.dp else 72.dp + bottomNavSafeArea)
             ) {
                 // Playground Top Bar
                 Row(
@@ -297,7 +218,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                    IconButton(onClick = { viewModel.startNewChat() }) {
                         Icon(Icons.Rounded.Menu, contentDescription = "Conversations", tint = palette.primaryText)
                     }
                     Text(
@@ -508,7 +429,6 @@ fun HomeScreen(
                 }
             }
         }
-    }
 
     if (showSettingsPanel) {
         ModalBottomSheet(

@@ -65,11 +65,15 @@ fun LiquidGlassBackground(
         0.35f
     }
 
-    val accentGlow = palette.accent.copy(alpha = if (palette.isDark) 0.14f else 0.08f)
-    val secondaryGlow = if (palette.isDark) {
-        Color(0xFF38BDF8).copy(alpha = 0.08f)
+    val accentGlow = if (palette.isDark) {
+        palette.secondaryAccent.copy(alpha = 0.14f)
     } else {
-        Color(0xFF818CF8).copy(alpha = 0.07f)
+        palette.accent.copy(alpha = 0.08f)
+    }
+    val secondaryGlow = if (palette.isDark) {
+        palette.background
+    } else {
+        palette.secondaryAccent.copy(alpha = 0.07f)
     }
 
     val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
