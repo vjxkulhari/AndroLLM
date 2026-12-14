@@ -83,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -206,6 +207,13 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if (showSettingsPanel && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            Modifier.blur(12.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .topSafeAreaPadding()
                     .windowInsetsPadding(WindowInsets.ime)
                     .padding(bottom = if (isImeVisible) 6.dp else 72.dp + bottomNavSafeArea)

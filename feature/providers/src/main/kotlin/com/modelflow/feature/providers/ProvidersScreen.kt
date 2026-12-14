@@ -66,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -127,6 +128,13 @@ fun ProvidersScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if ((showAddProviderDialog || showGetApiKeyDialog) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            Modifier.blur(12.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .topSafeAreaPadding()
                     .padding(innerPadding),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 110.dp),
@@ -260,7 +268,7 @@ fun ProvidersScreen(
                     providerFilter.isEmpty() ||
                         it.displayName.lowercase().contains(providerFilter) ||
                         it.id.lowercase().contains(providerFilter)
-                }
+                }.sortedByDescending { it.type.name.contains("CUSTOM", ignoreCase = true) }
                 val filteredAllKeyless = state.keylessProviders.filter {
                     providerFilter.isEmpty() ||
                         it.displayName.lowercase().contains(providerFilter) ||

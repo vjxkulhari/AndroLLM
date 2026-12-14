@@ -259,6 +259,13 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(
+                        if ((showOfflineCatalogOverlay || showModelMenu) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            Modifier.blur(12.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .windowInsetsPadding(WindowInsets.ime)
                     .padding(bottom = if (isImeVisible) 4.dp else 64.dp + bottomNavSafeArea)
             ) {
@@ -373,7 +380,7 @@ fun ChatScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Inventory2,
+                                        imageVector = Icons.Rounded.Download,
                                         contentDescription = "Add Model",
                                         tint = if (showOfflineCatalogOverlay) palette.secondaryAccent else palette.primaryText,
                                         modifier = Modifier.size(18.dp)

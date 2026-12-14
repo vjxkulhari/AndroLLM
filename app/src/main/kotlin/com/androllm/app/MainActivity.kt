@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,8 @@ import com.modelflow.core.model.AppSettings
 import com.modelflow.core.security.SettingsDataStore
 import com.modelflow.core.ui.LiquidGlassBottomNavBar
 import com.modelflow.core.designsystem.bottomSafeAreaPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.rounded.Delete
 import com.modelflow.core.ui.NavDestinationItem
 import com.modelflow.feature.analytics.AnalyticsScreen
 import com.modelflow.feature.chat.ChatScreen
@@ -184,20 +187,38 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             ) {
-                                                Text(
-                                                    text = conv.title,
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                    color = palette.primaryText
-                                                )
-                                                Text(
-                                                    text = conv.lastMessagePreview,
-                                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                                    color = palette.secondaryText,
-                                                    maxLines = 1,
-                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                                )
+                                                androidx.compose.foundation.layout.Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = conv.title,
+                                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                            color = palette.primaryText
+                                                        )
+                                                        Text(
+                                                            text = conv.lastMessagePreview,
+                                                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                                            color = palette.secondaryText,
+                                                            maxLines = 1,
+                                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    androidx.compose.material3.IconButton(
+                                                        onClick = { chatViewModel.deleteConversation(conv.id) }
+                                                    ) {
+                                                        androidx.compose.material3.Icon(
+                                                            imageVector = androidx.compose.material.icons.Icons.Rounded.Delete,
+                                                            contentDescription = "Delete conversation",
+                                                            tint = com.modelflow.core.designsystem.theme.ModelFlowColors.Error,
+                                                            modifier = androidx.compose.ui.Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -206,7 +227,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    val isDrawerOpenOrOpening = drawerState.isOpen || drawerState.targetValue == androidx.compose.material3.DrawerValue.Open
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (isDrawerOpenOrOpening && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                    Modifier.blur(12.dp)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
                         HorizontalPager(
                             state = pagerState,
                             beyondViewportPageCount = 0,
