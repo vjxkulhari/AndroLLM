@@ -144,7 +144,11 @@ class LocalLlmEngine @Inject constructor() {
             outputTokens++
             trySend(LocalStreamEvent.Token(token))
         }
-        trySend(LocalStreamEvent.Completed(inputTokens = (prompt.length / 4).coerceAtLeast(1), outputTokens = outputTokens))
+        val evalStats = runCatching { nativeGetLastEvalStats(nativeHandle) }.getOrNull()
+        val actualInputTokens = evalStats?.getOrNull(0)?.takeIf { it > 0 }
+            ?: (prompt.length / 4).coerceAtLeast(1)
+        val actualOutputTokens = evalStats?.getOrNull(3)?.takeIf { it > 0 } ?: outputTokens
+        trySend(LocalStreamEvent.Completed(inputTokens = actualInputTokens, outputTokens = actualOutputTokens))
         close()
         awaitClose { stopGeneration() }
     }.flowOn(Dispatchers.IO)
@@ -167,5 +171,27 @@ class LocalLlmEngine @Inject constructor() {
         maxTokens: Int,
         onToken: (String) -> Unit
     )
+    fun countTokensAccurate(text: String): Pair<Int, Boolean> {
+        if (nativeHandle != 0L && isNativeRuntimeAvailable) {
+            val count = runCatching { nativeCountTokens(nativeHandle, text) }.getOrDefault(-1)
+            if (count >= 0) return count to false
+        }
+        return (text.length / 4).coerceAtLeast(1) to true
+    }
+
+    fun clearKvCache() {
+        if (nativeHandle != 0L && isNativeRuntimeAvailable) {
+            runCatching { nativeClearKvCache(nativeHandle) }
+        }
+    }
+
+    fun getLastNativeEvalStats(): IntArray? {
+        if (nativeHandle == 0L || !isNativeRuntimeAvailable) return null
+        return runCatching { nativeGetLastEvalStats(nativeHandle) }.getOrNull()
+    }
+
     private external fun nativeStopGeneration(handle: Long)
+    private external fun nativeCountTokens(handle: Long, text: String): Int
+    private external fun nativeClearKvCache(handle: Long)
+    private external fun nativeGetLastEvalStats(handle: Long): IntArray
 }

@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "llama.h"
@@ -24,6 +26,13 @@ struct LlamaHandle {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     std::atomic<bool> stop_requested{false};
+    std::mutex mtx;
+    std::vector<llama_token> cached_tokens;
+    int32_t last_input_tokens = 0;
+    int32_t last_cached_prefix_tokens = 0;
+    int32_t last_evaluated_tokens = 0;
+    int32_t last_output_tokens = 0;
+    int32_t context_size = 2048;
 };
 
 extern "C" {
@@ -122,10 +131,8 @@ Java_com_modelflow_core_locallm_LocalLlmEngine_nativeGenerate(
         return;
     }
 
+    std::lock_guard<std::mutex> lock(handle->mtx);
     const llama_vocab * vocab = llama_model_get_vocab(handle->model);
-
-    // Clear KV cache / memory for fresh prompt evaluation
-    llama_memory_clear(llama_get_memory(handle->ctx), true);
 
     const int n_prompt = -llama_tokenize(vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()), nullptr, 0, true, true);
     if (n_prompt <= 0) {
@@ -138,6 +145,32 @@ Java_com_modelflow_core_locallm_LocalLlmEngine_nativeGenerate(
         return;
     }
 
+    // Incremental KV cache prefix matching
+    size_t common_prefix = 0;
+    while (common_prefix < handle->cached_tokens.size() &&
+           common_prefix < prompt_tokens.size() &&
+           handle->cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+        common_prefix++;
+    }
+    if (common_prefix == prompt_tokens.size() && common_prefix > 0) {
+        // Ensure at least 1 token is evaluated so logits at index -1 are valid
+        common_prefix--;
+    }
+
+    if (common_prefix > 0) {
+        if (!llama_memory_seq_rm(llama_get_memory(handle->ctx), 0, static_cast<llama_pos>(common_prefix), -1)) {
+            llama_memory_clear(llama_get_memory(handle->ctx), true);
+            common_prefix = 0;
+        }
+    } else {
+        llama_memory_clear(llama_get_memory(handle->ctx), true);
+    }
+
+    handle->last_input_tokens = static_cast<int32_t>(prompt_tokens.size());
+    handle->last_cached_prefix_tokens = static_cast<int32_t>(common_prefix);
+    handle->last_evaluated_tokens = static_cast<int32_t>(prompt_tokens.size() - common_prefix);
+    handle->last_output_tokens = 0;
+
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k > 0 ? top_k : 40));
@@ -145,12 +178,19 @@ Java_com_modelflow_core_locallm_LocalLlmEngine_nativeGenerate(
     llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperature >= 0.0f ? temperature : 0.7f));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
-    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()));
-    if (llama_decode(handle->ctx, batch) != 0) {
-        LOGE("llama_decode failed on prompt");
-        llama_sampler_free(smpl);
-        return;
+    const int32_t n_batch = std::max<int32_t>(1, static_cast<int32_t>(llama_n_batch(handle->ctx)));
+    for (size_t offset = common_prefix; offset < prompt_tokens.size(); offset += static_cast<size_t>(n_batch)) {
+        const int32_t chunk = static_cast<int32_t>(std::min<size_t>(static_cast<size_t>(n_batch), prompt_tokens.size() - offset));
+        llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, chunk);
+        if (llama_decode(handle->ctx, batch) != 0) {
+            LOGE("llama_decode failed on prompt chunk at offset %zu", offset);
+            handle->cached_tokens.clear();
+            llama_memory_clear(llama_get_memory(handle->ctx), true);
+            llama_sampler_free(smpl);
+            return;
+        }
     }
+    handle->cached_tokens = prompt_tokens;
 
     int n_decoded = 0;
     const int max_gen = max_tokens > 0 ? max_tokens : 512;
@@ -175,15 +215,69 @@ Java_com_modelflow_core_locallm_LocalLlmEngine_nativeGenerate(
             }
         }
 
-        batch = llama_batch_get_one(&new_token_id, 1);
+        llama_batch batch = llama_batch_get_one(&new_token_id, 1);
         if (llama_decode(handle->ctx, batch) != 0) {
             LOGE("llama_decode failed during generation");
             break;
         }
+        handle->cached_tokens.push_back(new_token_id);
+        handle->last_output_tokens++;
         n_decoded++;
     }
 
     llama_sampler_free(smpl);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_modelflow_core_locallm_LocalLlmEngine_nativeCountTokens(
+        JNIEnv * env, jobject /* thiz */, jlong handle_ptr, jstring text_jstr) {
+    auto * handle = reinterpret_cast<LlamaHandle *>(handle_ptr);
+    if (!handle || !handle->model || !text_jstr) return -1;
+
+    const char * text_cstr = env->GetStringUTFChars(text_jstr, nullptr);
+    if (!text_cstr) return -1;
+    std::string text(text_cstr);
+    env->ReleaseStringUTFChars(text_jstr, text_cstr);
+
+    const llama_vocab * vocab = llama_model_get_vocab(handle->model);
+    const int n_tokens = -llama_tokenize(
+            vocab,
+            text.c_str(),
+            static_cast<int32_t>(text.size()),
+            nullptr,
+            0,
+            true,
+            true
+    );
+    return n_tokens > 0 ? static_cast<jint>(n_tokens) : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_modelflow_core_locallm_LocalLlmEngine_nativeClearKvCache(
+        JNIEnv * /* env */, jobject /* thiz */, jlong handle_ptr) {
+    auto * handle = reinterpret_cast<LlamaHandle *>(handle_ptr);
+    if (!handle || !handle->ctx) return;
+    std::lock_guard<std::mutex> lock(handle->mtx);
+    handle->cached_tokens.clear();
+    llama_memory_clear(llama_get_memory(handle->ctx), true);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_modelflow_core_locallm_LocalLlmEngine_nativeGetLastEvalStats(
+        JNIEnv * env, jobject /* thiz */, jlong handle_ptr) {
+    jintArray result = env->NewIntArray(5);
+    if (!result) return nullptr;
+    jint vals[5] = {0, 0, 0, 0, 2048};
+    auto * handle = reinterpret_cast<LlamaHandle *>(handle_ptr);
+    if (handle) {
+        vals[0] = handle->last_input_tokens;
+        vals[1] = handle->last_cached_prefix_tokens;
+        vals[2] = handle->last_evaluated_tokens;
+        vals[3] = handle->last_output_tokens;
+        vals[4] = handle->ctx ? static_cast<jint>(llama_n_ctx(handle->ctx)) : handle->context_size;
+    }
+    env->SetIntArrayRegion(result, 0, 5, vals);
+    return result;
 }
 
 } // extern "C"

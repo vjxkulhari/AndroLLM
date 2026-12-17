@@ -125,6 +125,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsDataStore.updateSettings { it.copy(privacyModeEnabled = enabled) } }
     }
 
+    fun changeTokens(change: (AppSettings) -> AppSettings) {
+        viewModelScope.launch { settingsDataStore.updateSettings { change(it) } }
+    }
+
     fun setBlockScreenshots(enabled: Boolean) {
         viewModelScope.launch { settingsDataStore.updateSettings { it.copy(blockScreenshots = enabled) } }
     }
@@ -319,6 +323,33 @@ fun SettingsScreen(
                                 Text("$count")
                             }
                         }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Token Optimization", style = MaterialTheme.typography.titleMedium, color = palette.primaryText)
+                    Text("Smart Auto only · Cloud token budgets are estimates.", style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                    TokenChoices("Mode", listOf("Off","Balanced","Aggressive","Custom"), settings.tokenMode) { value ->
+                        viewModel.changeTokens { it.copy(tokenMode = value) }
+                    }
+                    if (settings.tokenMode != "Off") {
+                        if (settings.tokenMode == "Custom") {
+                            TokenChoices("Context budget", listOf(2048,4096,8192,16384,32768), settings.tokenBudget) { value ->
+                                viewModel.changeTokens { it.copy(tokenBudget = value) }
+                            }
+                            TokenChoices("Output limit", listOf(256,512,1024,2048,4096), settings.tokenReserve) { value ->
+                                viewModel.changeTokens { it.copy(tokenReserve = value) }
+                            }
+                            TokenChoices("Recent messages", listOf(4,8,12,24,48), settings.tokenRecent) { value ->
+                                viewModel.changeTokens { it.copy(tokenRecent = value) }
+                            }
+                            TokenChoices("Summary threshold (%)", listOf(50,60,75,90), settings.tokenThreshold) { value ->
+                                viewModel.changeTokens { it.copy(tokenThreshold = value) }
+                            }
+                        } else {
+                            Text(if (settings.tokenMode == "Aggressive") "4,096 tokens · 6 recent messages · 60% threshold" else "8,192 tokens · 12 recent messages · 75% threshold", color = palette.secondaryText, style = MaterialTheme.typography.bodySmall)
+                        }
+                        SettingToggleRow("Summarize older messages", settings.tokenSummary) { value -> viewModel.changeTokens { it.copy(tokenSummary = value) } }
+                        SettingToggleRow("Adaptive output limit", settings.tokenAdaptive) { value -> viewModel.changeTokens { it.copy(tokenAdaptive = value) } }
+                        SettingToggleRow("Show token usage", settings.tokenVisible) { value -> viewModel.changeTokens { it.copy(tokenVisible = value) } }
                     }
                 }
             }
@@ -709,6 +740,18 @@ private fun DeveloperLinkRow(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun <T> TokenChoices(label: String, choices: List<T>, selected: T, choose: (T) -> Unit) {
+    val palette = LocalLiquidGlassPalette.current
+    Text(label, color = palette.primaryText, modifier = Modifier.padding(top = 10.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        choices.forEach { value ->
+            LiquidGlassChip(selected = value == selected, onClick = { choose(value) }) { Text(value.toString()) }
+        }
+    }
+}
+
+@Composable
 private fun SettingToggleRow(
     label: String,
     checked: Boolean,
@@ -722,7 +765,7 @@ private fun SettingToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
+        Text(label, modifier = Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium, color = palette.primaryText)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

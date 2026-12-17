@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0] - 2026-12-17
+
+- Choose Balanced, Aggressive, Custom or Off in **Settings → Smart Auto Mode → Token Optimization**.
+- Tap the usage indicator after a Smart Auto reply to see token counts, estimated savings and response speed.
+- Keep recent conversation turns within a configurable budget. Older messages can be condensed into short excerpts without extra API calls.
+- Improve local GGUF context handling and KV cache reuse.
+- Fix a startup crash and keep privacy switches inside the settings card on narrow screens.
+
 ## [1.0.8] - 2026-12-12
 
 ### User Interface

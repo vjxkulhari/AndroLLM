@@ -35,5 +35,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.hilt.android)
+    testImplementation(libs.junit)
     ksp(libs.hilt.compiler)
 }

@@ -1,4 +1,4 @@
-﻿package com.modelflow.feature.chat
+package com.modelflow.feature.chat
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.heightIn
@@ -410,6 +410,63 @@ fun ChatScreen(
                             }
                         }
                     }
+                }
+            }
+
+            state.optimizationStats?.let { stats ->
+                var showTokenBreakdown by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        onClick = { showTokenBreakdown = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.glassSurface.copy(alpha = 0.65f),
+                        border = BorderStroke(0.5.dp, palette.glassBorder)
+                    ) {
+                        Text(
+                            text = buildString {
+                                append("Ctx ${stats.contextUsagePercent.toInt()}%")
+                                append(" · In ${stats.inputTokens}")
+                                append(" · Out ${stats.outputTokens}")
+                                if (stats.cachedPrefixTokens > 0) append(" · KV ${stats.cachedPrefixTokens}")
+                                if (stats.tokensPerSecond > 0f) append(" · ${"%.1f".format(stats.tokensPerSecond)} t/s")
+                                if (stats.isEstimated) append(" (est)")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (showTokenBreakdown) {
+                    AlertDialog(
+                        onDismissRequest = { showTokenBreakdown = false },
+                        title = { Text("Token Optimization Stats") },
+                        text = {
+                            Text(
+                                text = buildString {
+                                    appendLine("Context Usage: ${"%.1f".format(stats.contextUsagePercent)}% (${stats.inputTokens + stats.outputTokens}/${stats.contextSize})")
+                                    appendLine("Input Tokens: ${stats.inputTokens}${if (stats.isEstimated) " (estimated)" else " (exact)"}")
+                                    appendLine("Output Tokens: ${stats.outputTokens}")
+                                    appendLine("Original prompt (est.): ${stats.originalCandidateTokens}")
+                                    appendLine("Optimized prompt (est.): ${stats.optimizedPromptTokens + stats.summarizationOverheadTokens}")
+                                    appendLine("Input tokens avoided (est.): ${stats.inputTokensAvoided}")
+                                    
+                                    
+                                    appendLine("Included summary (est.): ${stats.summarizationOverheadTokens}")
+                                    if (stats.ttftMs > 0L) appendLine("Time to First Token: ${stats.ttftMs} ms")
+                                    if (stats.tokensPerSecond > 0f) appendLine("Speed: ${"%.1f".format(stats.tokensPerSecond)} tok/s")
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showTokenBreakdown = false }) { Text("Close") }
+                        }
+                    )
                 }
             }
 

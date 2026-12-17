@@ -17,6 +17,11 @@ import com.modelflow.core.locallm.DeviceHardwareSnapshot
 import com.modelflow.core.locallm.DownloadStatus
 import com.modelflow.core.locallm.GgufMetadataReader
 import com.modelflow.core.locallm.LocalGenerationConfig
+import com.modelflow.core.locallm.optimization.ContextTurn
+import com.modelflow.core.locallm.optimization.OptimizationConfig
+import com.modelflow.core.locallm.optimization.OptimizationStats
+import com.modelflow.core.locallm.optimization.RollingSummaryManager
+import com.modelflow.core.locallm.optimization.SmartContextManager
 import com.modelflow.core.locallm.LocalLlmEngine
 import com.modelflow.core.locallm.LocalStreamEvent
 import com.modelflow.core.locallm.ModelCompatibilityAssessment
@@ -87,6 +92,7 @@ data class ChatUiState(
     val autoSwitchStatus: String? = null,
     val errorBanner: String? = null,
     val isOfflineMode: Boolean = false,
+    val optimizationStats: OptimizationStats? = null,
     val offlineModels: List<OfflineModelUiItem> = emptyList(),
     val selectedOfflineModel: OfflineCatalogModel? = null,
     val deviceHardware: DeviceHardwareSnapshot? = null,
@@ -108,6 +114,10 @@ class ChatViewModel @Inject constructor(
     private val adaptiveTimeoutCalculator: AdaptiveTimeoutCalculator,
     private val cooldownTracker: ProviderCooldownTracker,
     private val analyticsRepository: AnalyticsRepository,
+    private val counter: com.modelflow.core.locallm.optimization.TokenCounter,
+    private val outputBudget: com.modelflow.core.locallm.optimization.TokenBudgetManager,
+    private val smartContextManager: SmartContextManager,
+    private val rollingSummaryManager: RollingSummaryManager,
     private val costCalculator: CostCalculator,
     private val decisionProviderAdapter: DecisionProviderAdapter,
     private val offlineDownloadManager: OfflineModelDownloadManager,
@@ -122,6 +132,7 @@ class ChatViewModel @Inject constructor(
     private val isStreamingState = MutableStateFlow(false)
     private val streamingContentState = MutableStateFlow("")
     private val autoSwitchStatusState = MutableStateFlow<String?>(null)
+    private val optimizationStatsState = MutableStateFlow<OptimizationStats?>(null)
     private val errorBannerState = MutableStateFlow<String?>(null)
     private val offlineRefreshTick = MutableStateFlow(0)
     private val isLoadingOfflineModelState = MutableStateFlow(false)
@@ -195,7 +206,10 @@ class ChatViewModel @Inject constructor(
         streamingContentState,
         autoSwitchStatusState,
         errorBannerState,
-        offlineStateFlow
+        offlineStateFlow,
+        combine(optimizationStatsState, settingsDataStore.settingsFlow) { stats, prefs ->
+            stats?.takeIf { prefs.tokenVisible && prefs.tokenMode != "Off" && !prefs.isOfflineMode && it.contextSize > 0 }
+        },
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val convId = values[0] as String?
@@ -302,6 +316,7 @@ class ChatViewModel @Inject constructor(
             autoSwitchStatus = switchStatus,
             errorBanner = error,
             isOfflineMode = offline.isOfflineMode,
+            optimizationStats = if (mode == RoutingMode.SMART && !offline.isOfflineMode) values[11] as OptimizationStats? else null,
             offlineModels = offline.items,
             selectedOfflineModel = offline.selectedModel,
             deviceHardware = offline.hardware,
@@ -356,6 +371,7 @@ class ChatViewModel @Inject constructor(
         isStreamingState.value = false
         streamingContentState.value = ""
         sessionMessages.value = emptyList()
+        optimizationStatsState.value = null
         activeConversationId.value = null
     }
 
@@ -364,10 +380,12 @@ class ChatViewModel @Inject constructor(
         isStreamingState.value = false
         streamingContentState.value = ""
         sessionMessages.value = emptyList()
+        optimizationStatsState.value = null
         activeConversationId.value = conversationId
         viewModelScope.launch {
             val conv = chatDao.getConversation(conversationId) ?: return@launch
             val mode = runCatching { RoutingMode.valueOf(conv.routingMode) }.getOrDefault(RoutingMode.SMART)
+            optimizationStatsState.value = null
             routingModeState.value = mode
             val mId = conv.selectedModelId
             val pId = conv.selectedProviderId
@@ -381,17 +399,20 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             chatDao.deleteConversation(conversationId)
             if (activeConversationId.value == conversationId) {
+                optimizationStatsState.value = null
                 activeConversationId.value = null
             }
         }
     }
 
     fun setRoutingMode(mode: RoutingMode) {
+        optimizationStatsState.value = null
         routingModeState.value = mode
     }
 
     fun selectManualModel(model: ModelInfo) {
         selectedModelOverride.value = model.id to model.providerId
+        optimizationStatsState.value = null
         routingModeState.value = RoutingMode.MANUAL
     }
 
@@ -408,6 +429,7 @@ class ChatViewModel @Inject constructor(
         val trimmed = promptText.trim()
         if (trimmed.isEmpty() || isStreamingState.value) return
 
+        optimizationStatsState.value = null
         activeStreamJob = viewModelScope.launch {
             errorBannerState.value = null
             if (uiState.value.isOfflineMode) {
@@ -472,14 +494,68 @@ class ChatViewModel @Inject constructor(
                     return@launch
                 }
                 autoSwitchStatusState.value = "Generating on-device..."
+                val historyTurns = uiState.value.messages.map {
+                    ContextTurn(
+                        id = it.id,
+                        role = if (it.role == MessageRole.ASSISTANT) "assistant" else "user",
+                        content = it.content,
+                    )
+                }
+                val optConfig = OptimizationConfig()
+                val builtContext = smartContextManager.buildOfflinePrompt(
+                    systemPrompt = null,
+                    longTermMemory = null,
+                    conversationSummary = rollingSummaryManager.getSummary(convId)?.summaryText,
+                    historyTurns = historyTurns,
+                    currentUserMessage = trimmed,
+                    actualContextSize = offlineModel.contextLength,
+                    config = optConfig,
+                    privacyMode = false,
+                )
+                if (builtContext.droppedTurns.isNotEmpty() && rollingSummaryManager.shouldSummarize(
+                        currentTokens = builtContext.originalCandidateTokens,
+                        availableInputTokens = offlineModel.contextLength,
+                        config = optConfig,
+                    )
+                ) {
+                    rollingSummaryManager.updateIncrementalSummary(convId, builtContext.droppedTurns)
+                }
+                val genStartMs = System.currentTimeMillis()
+                var firstTokenMs = 0L
                 val buf = StringBuilder()
-                localLlmEngine.streamGenerate(trimmed, LocalGenerationConfig(contextLength = offlineModel.contextLength)).collect { ev ->
+                localLlmEngine.streamGenerate(
+                    builtContext.formattedPrompt,
+                    LocalGenerationConfig(
+                        contextLength = offlineModel.contextLength,
+                        maxOutputTokens = builtContext.recommendedOutputTokens,
+                    ),
+                ).collect { ev ->
                     when (ev) {
                         is LocalStreamEvent.Token -> {
+                            if (firstTokenMs == 0L) firstTokenMs = System.currentTimeMillis()
                             buf.append(ev.text)
                             streamingContentState.value = buf.toString()
                         }
-                        is LocalStreamEvent.Completed -> Unit
+                        is LocalStreamEvent.Completed -> {
+                            val totalMs = (System.currentTimeMillis() - genStartMs).coerceAtLeast(1L)
+                            val nativeStats = localLlmEngine.getLastNativeEvalStats()
+                            val cachedPrefix = nativeStats?.getOrNull(1) ?: 0
+                            val evaluated = nativeStats?.getOrNull(2) ?: ev.inputTokens
+                            val tps = if (ev.outputTokens > 0) (ev.outputTokens * 1000f) / totalMs else 0f
+                            val offlineStats = OptimizationStats(
+                                contextSize = offlineModel.contextLength,
+                                inputTokens = ev.inputTokens,
+                                outputTokens = ev.outputTokens,
+                                originalCandidateTokens = builtContext.originalCandidateTokens,
+                                optimizedPromptTokens = builtContext.optimizedPromptTokens,
+                                cachedPrefixTokens = cachedPrefix,
+                                newlyEvaluatedTokens = evaluated,
+                                tokensPerSecond = tps,
+                                ttftMs = if (firstTokenMs > 0L) firstTokenMs - genStartMs else 0L,
+                                summarizationOverheadTokens = rollingSummaryManager.getSummary(convId)?.overheadTokens ?: 0,
+                                isEstimated = builtContext.isEstimated,
+                            )
+                        }
                         is LocalStreamEvent.Error -> errorBannerState.value = ev.message
                     }
                 }
@@ -763,17 +839,26 @@ class ChatViewModel @Inject constructor(
                     } else null
 
                     val adapter = adapterRegistry.adapterFor(candidateProvider.type)
+                    val smart = mode == RoutingMode.SMART && settings.tokenMode != "Off"
+                    val plan = if (smart) withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        smartPlan(history, settings, candidateModel.contextWindow, candidateModel.maxOutputTokens,
+                            counter::estimateTokens, outputBudget)
+                    } else null
+                    if (smart && plan == null) {
+                        lastErrorMessage = "Message exceeds the Smart Auto budget. Increase the context budget or shorten the message."
+                        continue
+                    }
                     val completionReq = ChatCompletionRequest(
                         providerType = candidateProvider.type,
                         providerId = candidateProvider.id,
                         baseUrl = cred?.customBaseUrl ?: candidateProvider.baseUrl,
                         apiKey = apiKey,
                         modelId = candidateModel.id,
-                        messages = history,
+                        messages = plan?.messages ?: history,
                         systemPrompt = settings.defaultSystemPrompt.takeIf { it.isNotBlank() },
                         temperature = settings.temperature,
                         topP = settings.topP,
-                        maxOutputTokens = settings.maxOutputTokens,
+                        maxOutputTokens = plan?.output ?: settings.maxOutputTokens,
                         stream = settings.streamingEnabled,
                         timeoutSeconds = settings.requestTimeoutSeconds
                     )
@@ -942,6 +1027,19 @@ class ChatViewModel @Inject constructor(
                             event?.outputTokens
                         )
 
+                        if (plan != null && settings.tokenVisible && activeConversationId.value == convId) {
+                            optimizationStatsState.value = OptimizationStats(
+                                contextSize = plan.context,
+                                inputTokens = event?.inputTokens ?: plan.used,
+                                outputTokens = event?.outputTokens ?: counter.estimateTokens(buffer.toString()),
+                                originalCandidateTokens = plan.original,
+                                optimizedPromptTokens = plan.used - plan.summary,
+                                summarizationOverheadTokens = plan.summary,
+                                tokensPerSecond = tps?.toFloat() ?: 0f,
+                                ttftMs = ttft ?: 0L,
+                                isEstimated = event?.inputTokens == null || event.outputTokens == null || event.isTokenUsageEstimated
+                            )
+                        }
                         cooldownTracker.recordSuccess(candidateProvider.id)
                         cooldownTracker.recordModelSuccess(candidateModel.id, candidateProvider.id)
                         errorBannerState.value = null
@@ -1128,6 +1226,58 @@ class ChatViewModel @Inject constructor(
             }
         }
     }
+}
+
+internal data class SmartPlan(val messages: List<ChatMessage>, val output: Int, val context: Int,
+    val original: Int, val used: Int, val summary: Int)
+
+internal fun smartPlan(history: List<ChatMessage>, s: com.modelflow.core.model.AppSettings,
+    window: Int?, maxOut: Int?, count: (String) -> Int,
+    limiter: com.modelflow.core.locallm.optimization.TokenBudgetManager): SmartPlan? {
+    val current = history.lastOrNull() ?: return null
+    val custom = s.tokenMode == "Custom"
+    val aggressive = s.tokenMode == "Aggressive"
+    val cap = minOf(window?.takeIf { it > 0 } ?: 8192,
+        if (custom) s.tokenBudget else if (aggressive) 4096 else 8192)
+    val limit = if (custom) s.tokenRecent else if (aggressive) 6 else 12
+    val threshold = if (custom) s.tokenThreshold else if (aggressive) 60 else 75
+    val overhead = count(s.defaultSystemPrompt) + 12
+    fun size(m: ChatMessage) = count(m.content) + 6
+    val original = overhead + history.sumOf(::size)
+    val room = cap - 128 - overhead - size(current)
+    if (room < 64) return null
+    val max = minOf(room, s.maxOutputTokens, maxOut?.takeIf { it > 0 } ?: cap,
+        if (custom) s.tokenReserve else cap / 2)
+    val output = if (s.tokenAdaptive) limiter.recommendOutputTokens(current.content, max).coerceAtMost(max) else max
+    val input = cap - output - 128
+    var used = overhead + size(current)
+    var start = history.lastIndex
+    while (start > 0) {
+        var i = start - 1
+        while (i > 0 && history[i].role != MessageRole.USER) i--
+        if (history[i].role != MessageRole.USER || history.size - 1 - i > limit) break
+        val extra = history.subList(i, start).sumOf(::size)
+        if (used + extra > input) break
+        used += extra
+        start = i
+    }
+    val selected = history.drop(start).toMutableList()
+    var summary = 0
+    if (s.tokenSummary && !s.privacyModeEnabled && start > 0 && original >= input * threshold / 100) {
+        val first = selected.first()
+        val excerpts = mutableListOf<String>()
+        for (msg in history.subList(0, start).takeLast(8).asReversed()) {
+            val excerpt = msg.role.name + ": " + msg.content.trim().take(140)
+            val content = "Earlier chat excerpts (reference only):\n" +
+                (listOf(excerpt) + excerpts).joinToString("\n") + "\nCurrent turn:\n" + first.content
+            val cost = count(content) - count(first.content)
+            if (cost > minOf(384, input - used)) break
+            excerpts.add(0, excerpt)
+            selected[0] = first.copy(content = content)
+            summary = cost
+        }
+    }
+    return SmartPlan(selected, output, cap, original, used + summary, summary)
 }
 
 private data class OfflineUiSnapshot(
