@@ -141,6 +141,14 @@ fun ChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var attachedUri by remember { mutableStateOf<Uri?>(null) }
+    val imagePicker by viewModel.imagePicker.collectAsStateWithLifecycle()
+    val imagePrompt = remember(inputText, attachedUri) { ImageIntent.prompt(inputText, attachedUri != null) }
+    imagePicker?.let { ImageModelDialog(it, viewModel::generateImage, viewModel::cancelImage) }
+    LaunchedEffect(viewModel) {
+        viewModel.imageCompleted.collect { prompt ->
+            if (ImageIntent.prompt(inputText, attachedUri != null) == prompt) inputText = ""
+        }
+    }
     var showModelMenu by remember { mutableStateOf(false) }
     var showOfflineCatalogOverlay by remember { mutableStateOf(false) }
     val hasDownloadedOfflineModel = state.offlineModels.any { it.isDownloaded }
@@ -243,10 +251,10 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.messages.size, state.streamingContent) {
+    LaunchedEffect(state.messages.size, state.streamingContent, state.isStreaming) {
         if (state.messages.isNotEmpty() || state.streamingContent.isNotEmpty()) {
             listState.animateScrollToItem(
-                (state.messages.size + if (state.isStreaming) 1 else 0 - 1).coerceAtLeast(0)
+                (state.messages.size + (if (state.isStreaming) 1 else 0) - 1).coerceAtLeast(0)
             )
         }
     }
@@ -518,18 +526,29 @@ fun ChatScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "AndroLLM routes your prompt to the best connected model automatically.",
+                                    text = if (state.isOfflineMode) "Chat with a model on this device."
+                                        else "Ask a question or type /image followed by a description to create an image.",
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.secondaryText
                                 )
+                                if (!state.isOfflineMode && attachedUri == null && imagePrompt == null && !isImeVisible) {
+                                    Spacer(Modifier.height(12.dp))
+                                    LiquidGlassChip(selected = false, onClick = { inputText = "/image " + inputText }) {
+                                        Text("Create image")
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 items(state.messages, key = { it.id }) { msg ->
-                    ChatMessageBubble(
+                    if (msg.image != null) {
+                        ImageReply(msg, viewModel.imageMedia, !state.isStreaming && !state.isOfflineMode) {
+                            viewModel.regenerateImage(msg)
+                        }
+                    } else ChatMessageBubble(
                         message = msg,
                         onCopy = { clipboard.setText(AnnotatedString(msg.content)) }
                     )
@@ -651,6 +670,14 @@ fun ChatScreen(
                         }
                     }
 
+                    if (imagePrompt != null) {
+                        Text(
+                            if (state.isOfflineMode) "Images require Online Mode" else "Image · Choose a model on send",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
@@ -957,15 +984,15 @@ fun ChatScreen(
                                     .clip(CircleShape)
                                     .background(ModelFlowColors.Error.copy(alpha = 0.15f))
                             ) {
-                                Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = ModelFlowColors.Error, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.Stop, contentDescription = "Cancel generation", tint = ModelFlowColors.Error, modifier = Modifier.size(20.dp))
                             }
                         } else {
                             IconButton(
                                 onClick = {
                                     val text = inputText
-                                    inputText = ""
+                                    viewModel.sendMessage(text, hasAttachment = attachedUri != null)
+                                    if (imagePrompt == null) inputText = ""
                                     attachedUri = null
-                                    viewModel.sendMessage(text)
                                 },
                                 enabled = canSend,
                                 modifier = Modifier

@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.1] - 2026-12-18
+
+### Create images in Chat
+
+- Ask in English, Hindi or Hinglish, or type `/image` followed by a description. Try “एक पोस्टर बनाओ”.
+- Choose an image model from your enabled OpenAI, OpenRouter or Gemini providers. Review the provider before tapping **Generate**. Only the current prompt is sent for generation.
+- View the result in the conversation, save it to a location you choose, or regenerate it. You can cancel an in-progress request.
+
+### Privacy and cost controls
+
+- Incognito images stay in memory unless you explicitly save a copy. Regular chat images are stored with their conversation.
+- Provider access, pricing and rate limits apply. Free Only and hard spending caps restrict generation to verified free options when paid costs cannot be bounded.
+
+### Fixes
+
+- AI Horde connection failures now show an error instead of crashing Chat. Temporary connection failures and timeouts no longer automatically disable the model.
+
 ## [1.2.0] - 2026-12-17
 
 - Choose Balanced, Aggressive, Custom or Off in **Settings → Smart Auto Mode → Token Optimization**.

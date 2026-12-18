@@ -33,6 +33,9 @@ data class MessageMetadata(
     val routingReason: String? = null
 )
 
+// Private sessions keep the original bytes exclusively in memory.
+class ChatImage(val prompt: String, val mimeType: String, val memory: ByteArray? = null)
+
 data class ChatMessage(
     val id: String,
     val conversationId: String,
@@ -43,7 +46,8 @@ data class ChatMessage(
     val metadata: MessageMetadata? = null,
     val isStreaming: Boolean = false,
     val isError: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val image: ChatImage? = null
 )
 
 data class ChatConversation(

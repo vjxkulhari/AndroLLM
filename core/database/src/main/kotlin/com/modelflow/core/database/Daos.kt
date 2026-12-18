@@ -205,6 +205,30 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessage(message: MessageEntity)
 
+    @Insert
+    suspend fun insertImageChunk(chunk: ImageChunk)
+
+    @Query("SELECT * FROM image_chunks WHERE messageId = :messageId ORDER BY part")
+    suspend fun imageChunks(messageId: String): List<ImageChunk>
+
+    @Query("UPDATE conversations SET updatedAt = :now, lastMessagePreview = :preview, " +
+        "messageCount = messageCount + 2 WHERE id = :id")
+    suspend fun noteImageTurn(id: String, now: Long, preview: String)
+
+    @Transaction
+    suspend fun storeImageTurn(
+        newConversation: ConversationEntity?, user: MessageEntity, reply: MessageEntity, bytes: ByteArray
+    ) {
+        if (newConversation != null) insertConversationIfAbsent(newConversation)
+        upsertMessage(user)
+        upsertMessage(reply)
+        val size = 256 * 1024
+        for (offset in bytes.indices step size) {
+            insertImageChunk(ImageChunk(reply.id, offset / size, bytes.copyOfRange(offset, minOf(offset + size, bytes.size))))
+        }
+        noteImageTurn(reply.conversationId, reply.timestamp, reply.content)
+    }
+
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 }

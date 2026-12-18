@@ -8,6 +8,7 @@ import com.modelflow.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -157,6 +158,17 @@ class AiHordeProviderAdapter @Inject constructor(
         }
 
         emit(StreamEvent.Error(ErrorCategory.TIMEOUT, "AI Horde request timed out."))
+    }.catch { failure ->
+        when (failure) {
+            is kotlinx.coroutines.CancellationException -> throw failure
+            is java.net.SocketTimeoutException ->
+                emit(StreamEvent.Error(ErrorCategory.TIMEOUT, "AI Horde timed out. Try again later."))
+            is java.io.IOException ->
+                emit(StreamEvent.Error(ErrorCategory.NETWORK_UNAVAILABLE, "Could not reach AI Horde. Check your connection."))
+            is IllegalArgumentException, is IllegalStateException ->
+                emit(StreamEvent.Error(ErrorCategory.SERVER_ERROR, "AI Horde returned an invalid response."))
+            else -> throw failure
+        }
     }.flowOn(Dispatchers.IO)
 
     companion object {

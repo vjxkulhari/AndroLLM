@@ -36,5 +36,9 @@ dependencies {
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.hilt.android)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.mockk)
+    testImplementation(libs.okhttp)
+    testImplementation(libs.kotlinx.serialization.json)
     ksp(libs.hilt.compiler)
 }

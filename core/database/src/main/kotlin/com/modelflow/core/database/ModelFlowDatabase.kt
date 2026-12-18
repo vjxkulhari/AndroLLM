@@ -10,11 +10,12 @@ import androidx.room.RoomDatabase
         ModelEntity::class,
         ConversationEntity::class,
         MessageEntity::class,
+        ImageChunk::class,
         RequestLogEntity::class,
         ModelPerformanceEntity::class,
         PromptTemplateEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class ModelFlowDatabase : RoomDatabase() {

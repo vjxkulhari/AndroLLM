@@ -17,6 +17,18 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
+internal val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE messages ADD COLUMN imagePrompt TEXT")
+        db.execSQL("ALTER TABLE messages ADD COLUMN imageMimeType TEXT")
+        db.execSQL(
+            "CREATE TABLE image_chunks (messageId TEXT NOT NULL, part INTEGER NOT NULL, " +
+                "bytes BLOB NOT NULL, PRIMARY KEY(messageId, part), " +
+                "FOREIGN KEY(messageId) REFERENCES messages(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+        )
+    }
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
@@ -28,7 +40,7 @@ object DatabaseModule {
             context,
             ModelFlowDatabase::class.java,
             "modelflow.db"
-        ).addMigrations(MIGRATION_1_2).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     }
 
     @Provides fun provideProviderDao(db: ModelFlowDatabase): ProviderDao = db.providerDao()

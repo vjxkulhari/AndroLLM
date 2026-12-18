@@ -30,6 +30,7 @@ import com.modelflow.core.locallm.OfflineCatalogModel
 import com.modelflow.core.locallm.OfflineModelCatalog
 import com.modelflow.core.locallm.OfflineModelDownloadManager
 import com.modelflow.core.model.ChatConversation
+import com.modelflow.core.model.ChatImage
 import com.modelflow.core.model.ChatMessage
 import com.modelflow.core.model.ConnectionStatus
 import com.modelflow.core.model.ErrorCategory
@@ -45,6 +46,8 @@ import com.modelflow.core.model.RequestLog
 import com.modelflow.core.model.RequestStatus
 import com.modelflow.core.model.RoutingMode
 import com.modelflow.core.network.ChatCompletionRequest
+import com.modelflow.core.network.ImageFailure
+import com.modelflow.core.network.ImageProblem
 import com.modelflow.core.network.DecisionProviderAdapter
 import com.modelflow.core.network.ProviderAdapterRegistry
 import com.modelflow.core.network.StreamEvent
@@ -61,6 +64,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -102,6 +109,8 @@ data class ChatUiState(
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
+    private val images: ImageChatService,
+    internal val imageMedia: ChatImageMedia,
     private val chatDao: ChatDao,
     private val modelDao: ModelDao,
     private val providerDao: ProviderDao,
@@ -169,6 +178,32 @@ class ChatViewModel @Inject constructor(
     }
 
     private var activeStreamJob: Job? = null
+    private val picker = MutableStateFlow<ImagePicker?>(null)
+    internal val imagePicker: StateFlow<ImagePicker?> = picker
+    internal val imageCompleted = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    private var previousImage: Pair<String, String>? = null
+    private var imageTask: Job? = null
+    private var transientChatId: String? = null
+    private var imagePrivacy: Boolean? = null
+    private val privateTurns = mutableSetOf<String>()
+
+    init {
+        viewModelScope.launch {
+            settingsDataStore.settingsFlow.map { it.privacyModeEnabled to it.isOfflineMode }
+                .distinctUntilChanged().collect { (privateMode, offline) ->
+                    if (offline || imagePrivacy?.let { it != privateMode } == true) cancelImage()
+                    if (!privateMode && transientChatId != null) {
+                        if (activeConversationId.value == transientChatId) activeConversationId.value = null
+                        transientChatId = null
+                    }
+                    if (!privateMode && privateTurns.isNotEmpty()) {
+                        sessionMessages.value = sessionMessages.value.filterNot { it.id in privateTurns }
+                        privateTurns.clear()
+                        previousImage = null
+                    }
+                }
+        }
+    }
 
     private val messagesFlow = combine(
         activeConversationId.flatMapLatest { id ->
@@ -258,6 +293,7 @@ class ChatViewModel @Inject constructor(
 
         val dbMapped = msgs.map {
                 ChatMessage(
+                    image = it.imagePrompt?.let { prompt -> ChatImage(prompt, it.imageMimeType.orEmpty()) },
                     id = it.id,
                     conversationId = it.conversationId,
                     role = runCatching { MessageRole.valueOf(it.role) }.getOrDefault(MessageRole.USER),
@@ -367,6 +403,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun startNewChat() {
+        cancelImage()
+        privateTurns.clear()
+        transientChatId = null
+        errorBannerState.value = null
         activeStreamJob?.cancel()
         isStreamingState.value = false
         streamingContentState.value = ""
@@ -376,6 +416,10 @@ class ChatViewModel @Inject constructor(
     }
 
     fun selectConversation(conversationId: String) {
+        cancelImage()
+        privateTurns.clear()
+        transientChatId = null
+        errorBannerState.value = null
         activeStreamJob?.cancel()
         isStreamingState.value = false
         streamingContentState.value = ""
@@ -396,6 +440,7 @@ class ChatViewModel @Inject constructor(
     }
 
     fun deleteConversation(conversationId: String) {
+        if (activeConversationId.value == conversationId) cancelImage()
         viewModelScope.launch {
             chatDao.deleteConversation(conversationId)
             if (activeConversationId.value == conversationId) {
@@ -406,17 +451,23 @@ class ChatViewModel @Inject constructor(
     }
 
     fun setRoutingMode(mode: RoutingMode) {
+        cancelImage()
         optimizationStatsState.value = null
         routingModeState.value = mode
     }
 
     fun selectManualModel(model: ModelInfo) {
+        cancelImage()
         selectedModelOverride.value = model.id to model.providerId
         optimizationStatsState.value = null
         routingModeState.value = RoutingMode.MANUAL
     }
 
     fun stopGeneration() {
+        if (imageTask != null) {
+            cancelImage()
+            return
+        }
         activeStreamJob?.cancel()
         isStreamingState.value = false
     }
@@ -425,9 +476,93 @@ class ChatViewModel @Inject constructor(
         errorBannerState.value = null
     }
 
-    fun sendMessage(promptText: String) {
+    internal fun cancelImage() {
+        picker.value = null
+        imagePrivacy = null
+        val task = imageTask ?: return
+        imageTask = null
+        task.cancel()
+        isStreamingState.value = false
+        streamingContentState.value = ""
+        autoSwitchStatusState.value = null
+    }
+
+    private fun runImageTask(status: String, block: suspend () -> Unit) {
+        if (isStreamingState.value || activeStreamJob?.isActive == true) return
+        isStreamingState.value = true
+        errorBannerState.value = null
+        optimizationStatsState.value = null
+        streamingContentState.value = status
+        autoSwitchStatusState.value = null
+        imageTask = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (imageTask == coroutineContext[Job]) {
+                    errorBannerState.value = ((e as? ImageFailure)?.problem ?: ImageProblem.NETWORK).hint
+                }
+            } finally {
+                if (imageTask == coroutineContext[Job]) {
+                    imageTask = null
+                    isStreamingState.value = false
+                    streamingContentState.value = ""
+                }
+            }
+        }
+        imageTask?.start()
+    }
+
+    private fun chooseImage(prompt: String, regenerate: Pair<String, String>? = null) {
+        if (prompt.isBlank()) {
+            errorBannerState.value = "Add a description after /image, for example /image a lake at sunrise."
+            return
+        }
+        val selected = regenerate ?: selectedModelOverride.value
+            ?: uiState.value.selectedModel?.takeIf { it.isDefault }?.let { it.id to it.providerId }
+        runImageTask("Finding image models…") {
+            val options = images.prepare(prompt, activeConversationId.value, routingModeState.value, selected, previousImage)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (options.choices.isEmpty()) errorBannerState.value = options.note
+            else {
+                imagePrivacy = options.privateMode
+                picker.value = options
+            }
+        }
+    }
+
+    internal fun regenerateImage(message: ChatMessage) {
+        val image = message.image ?: return
+        if (message.conversationId != activeConversationId.value) return
+        chooseImage(image.prompt, message.metadata?.let { it.modelId to it.providerId })
+    }
+
+    internal fun generateImage(choice: ImageChoice) {
+        val request = picker.value ?: return
+        if (choice !in request.choices || request.routing != routingModeState.value ||
+            request.conversationId != activeConversationId.value) return
+        picker.value = null
+        runImageTask("Generating image with " + choice.type.displayName + "…") {
+            val turn = images.generate(request, choice)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (request.conversationId != activeConversationId.value) return@runImageTask
+            if (request.privateMode && request.conversationId == null) transientChatId = turn.conversationId
+            privateTurns.addAll(turn.transientMessages.map { it.id })
+            activeConversationId.value = turn.conversationId
+            sessionMessages.value = sessionMessages.value + turn.transientMessages
+            previousImage = choice.identity
+            imageCompleted.tryEmit(request.prompt)
+        }
+    }
+
+    fun sendMessage(promptText: String, hasAttachment: Boolean = false) {
         val trimmed = promptText.trim()
-        if (trimmed.isEmpty() || isStreamingState.value) return
+        if (trimmed.isEmpty() || isStreamingState.value || picker.value != null || activeStreamJob?.isActive == true) return
+        ImageIntent.prompt(trimmed, hasAttachment)?.let {
+            chooseImage(it)
+            return
+        }
 
         optimizationStatsState.value = null
         activeStreamJob = viewModelScope.launch {
@@ -627,7 +762,7 @@ class ChatViewModel @Inject constructor(
             val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
                 decisionProviderAdapter.adviseRouting(
                     prompt = trimmed,
-                    hasImageAttachment = false,
+                    hasImageAttachment = hasAttachment,
                     useHalX = useHalX,
                     useAiSense = useAiSense
                 )
@@ -641,6 +776,7 @@ class ChatViewModel @Inject constructor(
                 performanceMap = perfMap,
                 manualModelId = effectiveManual?.first,
                 manualProviderId = effectiveManual?.second,
+                hasImageAttachment = hasAttachment,
                 overrideCategory = decisionAdvice?.category,
                 decisionNote = decisionAdvice?.summary
             )
@@ -932,7 +1068,9 @@ class ChatViewModel @Inject constructor(
                                         attemptFailed = true
                                         lastErrorMessage = event.message
                                         cooldownTracker.recordFailure(candidateProvider.id)
-                                        modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                        if (event.category != ErrorCategory.NETWORK_UNAVAILABLE && event.category != ErrorCategory.TIMEOUT) {
+                                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                        }
                                         analyticsRepository.recordRequest(
                                             RequestLog(
                                                 requestId = requestId,

@@ -121,8 +121,21 @@ data class MessageEntity(
     val routingMode: String?,
     val routingReason: String?,
     val isError: Boolean,
-    val errorMessage: String?
+    val errorMessage: String?,
+    val imagePrompt: String? = null,
+    val imageMimeType: String? = null
 )
+
+// Keep binary data out of history queries. Small rows also fit Android's CursorWindow.
+@Entity(
+    tableName = "image_chunks",
+    primaryKeys = ["messageId", "part"],
+    foreignKeys = [ForeignKey(
+        entity = MessageEntity::class,
+        parentColumns = ["id"], childColumns = ["messageId"], onDelete = ForeignKey.CASCADE
+    )]
+)
+data class ImageChunk(val messageId: String, val part: Int, val bytes: ByteArray)
 
 @Entity(
     tableName = "request_logs",
