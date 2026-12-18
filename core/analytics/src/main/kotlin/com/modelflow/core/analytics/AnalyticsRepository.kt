@@ -8,6 +8,8 @@ import com.modelflow.core.model.RequestLog
 import com.modelflow.core.model.RequestStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import com.modelflow.core.model.BudgetConfig
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -34,6 +36,15 @@ class AnalyticsRepository @Inject constructor(
     private val analyticsDao: AnalyticsDao,
     private val modelDao: ModelDao
 ) {
+    suspend fun reachedHardLimit(budget: BudgetConfig): Boolean {
+        if (!budget.hardLimitEnabled) return false
+        suspend fun spent(days: Long) = analyticsDao.observeLogsSince(
+            System.currentTimeMillis() - days * 86_400_000L
+        ).first().sumOf { it.estimatedCostUsd ?: 0.0 }
+        return budget.dailyBudgetUsd?.let { spent(1) >= it } == true ||
+            budget.monthlyBudgetUsd?.let { spent(30) >= it } == true
+    }
+
     fun observeRecentLogs(limit: Int = 200): Flow<List<RequestLogEntity>> =
         analyticsDao.observeRecentLogs(limit)
 
@@ -146,5 +157,6 @@ class AnalyticsRepository @Inject constructor(
     suspend fun clearAll() {
         analyticsDao.clearLogs()
         analyticsDao.clearPerformance()
+        analyticsDao.clearHealth()
     }
 }

@@ -62,9 +62,11 @@ class AnthropicProviderAdapter @Inject constructor(
                 .get()
                 .build()
 
-            baseClient.newCall(request).execute().use { response ->
+            baseClient.newCall(request).apply {
+                timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            }.execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw ApiHttpException(response.code, mapHttpError(response.code))
+                    throw ApiHttpException(response.code, response.providerError(), response.retryDelayMs())
                 }
                 val body = response.body?.string().orEmpty()
                 val root = json.parseToJsonElement(body).jsonObject
@@ -181,12 +183,12 @@ class AnthropicProviderAdapter @Inject constructor(
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val category = when {
-                    response != null -> mapHttpError(response.code)
+                    response != null -> response.providerError()
                     t is SocketTimeoutException -> ErrorCategory.TIMEOUT
                     t is IOException -> ErrorCategory.NETWORK_UNAVAILABLE
                     else -> ErrorCategory.UNKNOWN
                 }
-                trySend(StreamEvent.Error(category, "Anthropic request failed (${response?.code ?: category.name})."))
+                trySend(StreamEvent.Error(category, "Anthropic request failed (${response?.code ?: category.name}).", response?.retryDelayMs()))
                 close()
             }
         }

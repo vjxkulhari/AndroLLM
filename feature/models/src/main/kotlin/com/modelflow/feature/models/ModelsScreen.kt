@@ -36,7 +36,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.modelflow.core.database.ModelDao
-import com.modelflow.core.database.ModelEntity
+import com.modelflow.core.database.ModelHealth
+import com.modelflow.core.database.onlineReady
+import com.modelflow.core.model.ModelInfo
+import com.modelflow.core.security.SettingsDataStore
+import kotlinx.coroutines.flow.combine
 import com.modelflow.core.designsystem.components.LiquidGlassBackground
 import com.modelflow.core.designsystem.components.LiquidGlassCard
 import com.modelflow.core.designsystem.theme.LocalLiquidGlassPalette
@@ -49,18 +53,20 @@ import javax.inject.Inject
 
 @HiltViewModel
 class ModelsViewModel @Inject constructor(
-    private val modelDao: ModelDao
+    private val modelDao: ModelDao, health: ModelHealth, settings: SettingsDataStore
 ) : ViewModel() {
-    val models: StateFlow<List<ModelEntity>> = modelDao.observeAllModels()
+    val models: StateFlow<List<ModelInfo>> = combine(health.catalog, settings.settingsFlow) { models, prefs ->
+        models.onlineReady(prefs.freeOnly)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun toggleFavorite(model: ModelEntity) {
+    fun toggleFavorite(model: ModelInfo) {
         viewModelScope.launch {
             modelDao.setFavorite(model.id, model.providerId, !model.isFavorite)
         }
     }
 
-    fun toggleEnabled(model: ModelEntity) {
+    fun toggleEnabled(model: ModelInfo) {
         viewModelScope.launch {
             modelDao.setEnabledByUser(model.id, model.providerId, !model.isEnabled)
         }
@@ -92,7 +98,7 @@ fun ModelsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Text("Model Directory", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
+                Text("ONLINE · Ready models", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = query,
@@ -108,7 +114,7 @@ fun ModelsScreen(
                 item {
                     LiquidGlassCard {
                         Text(
-                            text = "No models discovered yet. Connect a provider and tap Test & Sync.",
+                            text = "No ready models yet. Try Auto in chat or refresh Providers.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.secondaryText
                         )
@@ -116,7 +122,7 @@ fun ModelsScreen(
                 }
             }
 
-            items(filtered, key = { "${it.providerId}_${it.id}" }) { model ->
+            items(filtered, key = { "${it.providerId}_${it.id}_${it.operation}" }) { model ->
                 LiquidGlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -124,7 +130,8 @@ fun ModelsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(model.displayName, fontWeight = FontWeight.SemiBold, color = palette.primaryText)
+                            Text(model.availabilityLabel(), style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                            Text(model.displayName + " · " + model.operation.name.lowercase().replace('_', ' '), fontWeight = FontWeight.SemiBold, color = palette.primaryText)
                             Text(
                                 text = "${model.providerId.uppercase()} • Context: ${model.contextWindow ?: "Unknown"}",
                                 style = MaterialTheme.typography.labelSmall,

@@ -248,7 +248,7 @@ class SmartAutoSwitchingTest {
         val decision = router.selectModel(
             prompt = "Hello",
             mode = RoutingMode.FREE_ONLY,
-            models = models,
+            models = models.map { if (it.id == "m3") it.copy(zeroCostUntil = Long.MAX_VALUE) else it },
             providers = providers,
             performanceMap = emptyMap()
         )

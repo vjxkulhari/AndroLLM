@@ -47,17 +47,18 @@ class ModelRouter @Inject constructor(
                 lower.contains("moderation")
 
             provider.isEnabled &&
-                model.isEnabled &&
+                model.isEnabled && model.readiness.canTry &&
+                model.operation in setOf(ModelCapability.CHAT, ModelCapability.VISION) &&
                 model.isAvailable &&
                 !isExcludedSpecialModel &&
-                !cooldownTracker.isInCooldown(provider.id) &&
+                !cooldownTracker.isInCooldown(model.scope.ifBlank { provider.id }) &&
                 (!hasImageAttachment || ModelCapability.VISION in model.capabilities)
         }
 
         if (eligible.isEmpty()) return null
 
         if (mode == RoutingMode.MANUAL && manualModelId != null && manualProviderId != null) {
-            val manualModel = models.find { it.id == manualModelId && it.providerId == manualProviderId }
+            val manualModel = eligible.find { it.id == manualModelId && it.providerId == manualProviderId }
             val manualProvider = providerById[manualProviderId]
             if (manualModel != null && manualProvider != null && manualProvider.isEnabled) {
                 return RoutingDecision(
@@ -71,7 +72,7 @@ class ModelRouter @Inject constructor(
             return null
         }
 
-        val autoCandidates = eligible.filter { !it.isExcludedFromAuto }.ifEmpty { eligible }
+        val autoCandidates = eligible.filter { !it.isExcludedFromAuto }
         val modeCandidates = if (mode == RoutingMode.FREE_ONLY) {
             autoCandidates.filter { model ->
                 val p = providerById[model.providerId] ?: return@filter false
@@ -104,7 +105,7 @@ class ModelRouter @Inject constructor(
             }
             val totalScore = (baseScore - cooldownTracker.timeoutPenalty(model.id, model.providerId)).coerceAtLeast(0.01)
             Triple(model, totalScore, perf == null)
-        }.sortedByDescending { it.second }
+        }.sortedByDescending { it.second }.sortedByDescending { it.first.readiness == com.modelflow.core.model.Readiness.READY }
 
         val best = scored.first()
         val bestModel = best.first
@@ -112,7 +113,9 @@ class ModelRouter @Inject constructor(
         val remaining = scored.drop(1)
         val prioritizedFallbacks = remaining.filter { it.first.providerId != bestModel.providerId } +
             remaining.filter { it.first.providerId == bestModel.providerId }
-        val fallbacks = prioritizedFallbacks.take(6).map { it.first to providerById.getValue(it.first.providerId) }
+        val fallbacks = prioritizedFallbacks.sortedByDescending {
+            it.first.readiness == com.modelflow.core.model.Readiness.READY
+        }.take(6).map { it.first to providerById.getValue(it.first.providerId) }
 
         val categoryTag = if (!decisionNote.isNullOrBlank()) decisionNote else taskCategory.displayName
         val reason = when (mode) {

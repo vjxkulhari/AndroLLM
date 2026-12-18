@@ -58,6 +58,10 @@
 - **Unified Multi-Provider Chat**
   - Switch seamlessly between connected models or use **Auto** mode.
   - Deduplicated model picker with instant search and provider-level fallback when the same model is available across multiple providers.
+- **Provider health**
+  - Cached models refresh in the background. Expand an enabled provider to see ready models and recent successful requests. Free Only requires current evidence of zero cost.
+- **Images in Chat**
+  - Ask in English, Hindi or Hinglish or use `/image` to generate directly with an enabled OpenAI, Gemini or OpenRouter provider. Name a model to pin it. Provider charges may apply.
 - **Playground with Web Search & Fallback Chain**
   - Test prompts with automatic fallback across active models.
   - Built-in **Search the Web** toggle powered by **Parallel Search** and **Keenable Search** (keyless).

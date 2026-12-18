@@ -102,7 +102,7 @@ fun ProvidersScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(state.initState) {
-        if (state.initState == ProviderInitState.Ready) {
+        if (state.initState == ProviderInitState.Ready && viewModel.consumeFirstLaunch()) {
             onFirstLaunchReady?.invoke()
         }
     }
@@ -193,6 +193,14 @@ fun ProvidersScreen(
                                 Spacer(modifier = Modifier.size(6.dp))
                                 Text(if (state.isTestingAll) "Testing" else "Test")
                             }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Free Only", style = MaterialTheme.typography.titleSmall, color = palette.primaryText)
+                                Text("Use only verified zero-cost online models.",
+                                    style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+                            }
+                            Switch(checked = state.freeOnly, onCheckedChange = viewModel::setFreeOnly)
                         }
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -288,7 +296,6 @@ fun ProvidersScreen(
                     val keys = state.credentialsByProvider[provider.id].orEmpty()
                     val providerModels = state.modelsByProvider[provider.id].orEmpty()
                     val isTesting = state.testingProviderId == provider.id
-                    var showModels by remember { mutableStateOf(false) }
 
                     LiquidGlassCard(elevated = provider.connectionStatus == ConnectionStatus.CONNECTED) {
                         Row(
@@ -315,17 +322,11 @@ fun ProvidersScreen(
                                         ConnectionStatus.TESTING -> palette.accent
                                         ConnectionStatus.DISCONNECTED -> palette.secondaryText
                                     }
-                                    val enabledModelsCount = providerModels.count { it.isEnabled }
-                                    val totalModelsCount = providerModels.size
-                                    val modelsSummary = if (totalModelsCount > 0) {
-                                        "$enabledModelsCount/$totalModelsCount models on"
-                                    } else {
-                                        "${provider.availableModelsCount} models"
-                                    }
+                                    val modelsSummary = "${providerModels.size} ready · ${providerModels.count { it.verifiedByUse }} verified"
                                     Text(
-                                        text = "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • $modelsSummary",
+                                        text = if (!provider.isEnabled) "Off" else if (providerModels.isEmpty()) "On" else "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • $modelsSummary",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = statusColor
+                                        color = if (provider.isEnabled) statusColor else palette.secondaryText
                                     )
                                 }
                             }
@@ -417,55 +418,7 @@ fun ProvidersScreen(
                             }
                         }
 
-                        if (providerModels.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            val enabledCount = providerModels.count { it.isEnabled }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showModels = !showModels }
-                                    .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Models ($enabledCount/${providerModels.size} on)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.accent,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Icon(
-                                    imageVector = if (showModels) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = "Toggle models",
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            AnimatedVisibility(visible = showModels) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    providerModels.forEach { model ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = model.displayName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (model.isEnabled) palette.primaryText else palette.secondaryText,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Switch(
-                                                checked = model.isEnabled,
-                                                onCheckedChange = { enabled ->
-                                                    viewModel.toggleModelEnabled(model.id, model.providerId, enabled)
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        OnlineModels(provider.id, provider.isEnabled, state, viewModel)
                     }
                 }
 
@@ -473,7 +426,7 @@ fun ProvidersScreen(
                     item(key = "keyless_header") {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "No Key Needed (Free)",
+                            text = "No Key Needed",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.primaryText
@@ -488,7 +441,6 @@ fun ProvidersScreen(
                     items(filteredKeylessProviders, key = { "keyless_${it.id}" }) { provider ->
                         val providerModels = state.modelsByProvider[provider.id].orEmpty()
                         val isTesting = state.testingProviderId == provider.id
-                        var showModels by remember { mutableStateOf(false) }
 
                         LiquidGlassCard(elevated = provider.isEnabled) {
                             Row(
@@ -509,16 +461,11 @@ fun ProvidersScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.primaryText
                                         )
-                                        val enabledModelsCount = providerModels.count { it.isEnabled }
-                                        val totalModelsCount = providerModels.size
-                                        val modelsSummary = if (totalModelsCount > 0) {
-                                            "$enabledModelsCount/$totalModelsCount models on"
-                                        } else {
-                                            "${provider.availableModelsCount} models"
-                                        }
+                                        val modelsSummary = "${providerModels.size} ready · ${providerModels.count { it.verifiedByUse }} verified"
                                         val statusText = when {
                                             isTesting -> "Syncing..."
                                             !provider.isEnabled -> "Off"
+                                            providerModels.isEmpty() -> "On"
                                             provider.connectionStatus == ConnectionStatus.ERROR ->
                                                 "Error • $modelsSummary"
                                             else -> "On • $modelsSummary"
@@ -554,63 +501,7 @@ fun ProvidersScreen(
                                 }
                             }
 
-                            if (providerModels.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                val enabledModelsCount = providerModels.count { it.isEnabled }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { showModels = !showModels }
-                                        .padding(vertical = 2.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (showModels) {
-                                            "Hide models ($enabledModelsCount/${providerModels.size} on)"
-                                        } else {
-                                            "Show models ($enabledModelsCount/${providerModels.size} on)"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.accent,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Icon(
-                                        imageVector = if (showModels) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                AnimatedVisibility(visible = showModels) {
-                                    Column(
-                                        modifier = Modifier.padding(top = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        providerModels.forEach { model ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = model.displayName,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = palette.primaryText,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Switch(
-                                                    checked = model.isEnabled,
-                                                    onCheckedChange = { enabled ->
-                                                        viewModel.toggleModelEnabled(model.id, model.providerId, enabled)
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            OnlineModels(provider.id, provider.isEnabled, state, viewModel)
                         }
                     }
                 }
@@ -662,7 +553,7 @@ fun ProvidersScreen(
                                                     color = palette.primaryText
                                                 )
                                                 Text(
-                                                    text = if (provider.isEnabled) "On • Active in Auto routing" else "Off",
+                                                    text = if (provider.isEnabled) "On • Routing advice" else "Off",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = if (provider.isEnabled) ModelFlowColors.Success else palette.secondaryText
                                                 )
@@ -686,6 +577,7 @@ fun ProvidersScreen(
                                             )
                                         }
                                     }
+                                    OnlineModels(provider.id, provider.isEnabled, state, viewModel)
                                 }
                             }
                         }
@@ -807,60 +699,17 @@ fun ProvidersScreen(
                 viewModel.clearPreviewModels()
                 selectedProviderForKey = null
             },
-            onSave = { alias, rawKey, customUrl, selectedModelIds, prefetchedModels ->
+            onSave = { alias, rawKey, customUrl ->
                 viewModel.addApiKey(
                     providerId = provider.id,
                     alias = alias,
                     rawKey = rawKey,
-                    customBaseUrl = customUrl,
-                    selectedModelIds = selectedModelIds,
-                    prefetchedModels = prefetchedModels
+                    customBaseUrl = customUrl
                 )
                 viewModel.clearPreviewModels()
                 selectedProviderForKey = null
             }
         )
-    }
-
-    if (state.isInitializingProviders || state.isAddingProviderModels) {
-        val title = if (state.isAddingProviderModels) "Loading provider models..." else "Loading providers..."
-        val subtitle = if (state.isAddingProviderModels) {
-            "Validating your API key and syncing available models."
-        } else {
-            "Setting up your default providers. Please wait."
-        }
-        androidx.compose.ui.window.Dialog(onDismissRequest = {}) {
-            androidx.compose.material3.Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = palette.glassSurface.copy(alpha = 0.94f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, palette.glassBorder)
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(32.dp),
-                        strokeWidth = 3.dp,
-                        color = palette.accent
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.primaryText,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.secondaryText,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            }
-        }
     }
 
     if (state.initState == ProviderInitState.Error) {
@@ -887,14 +736,12 @@ fun ProvidersScreen(
                 viewModel.clearPreviewModels()
                 showAddProviderDialog = false
             },
-            onSave = { providerType, alias, rawKey, customUrl, selectedModelIds, prefetchedModels ->
+            onSave = { providerType, alias, rawKey, customUrl ->
                 viewModel.addApiKey(
                     providerId = providerType.id,
                     alias = alias,
                     rawKey = rawKey,
-                    customBaseUrl = customUrl,
-                    selectedModelIds = selectedModelIds,
-                    prefetchedModels = prefetchedModels
+                    customBaseUrl = customUrl
                 )
                 viewModel.clearPreviewModels()
                 showAddProviderDialog = false
@@ -1095,9 +942,7 @@ private fun AddProviderDialog(
         ProviderType,
         alias: String,
         rawKey: String,
-        customBaseUrl: String?,
-        selectedModelIds: Set<String>?,
-        prefetchedModels: List<ModelInfo>?
+        customBaseUrl: String?
     ) -> Unit
 ) {
     val palette = LocalLiquidGlassPalette.current
@@ -1108,13 +953,6 @@ private fun AddProviderDialog(
     var alias by remember { mutableStateOf("") }
     var rawKey by remember { mutableStateOf("") }
     var customUrl by remember { mutableStateOf("") }
-    var selectedModelIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    LaunchedEffect(previewFetch.models) {
-        if (previewFetch.models.isNotEmpty()) {
-            selectedModelIds = previewFetch.models.map { it.id }.toSet()
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1206,7 +1044,7 @@ private fun AddProviderDialog(
                                     color = palette.primaryText
                                 )
                                 Text(
-                                    text = if (chosen.requiresApiKey) "API Key Required" else "No Key Needed (Free)",
+                                    text = if (chosen.requiresApiKey) "API Key Required" else "No Key Needed",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (chosen.requiresApiKey) palette.secondaryText else ModelFlowColors.Success
                                 )
@@ -1267,12 +1105,6 @@ private fun AddProviderDialog(
                     FetchModelsPreviewSection(
                         canFetch = chosen.requiresApiKey.not() || rawKey.isNotBlank(),
                         previewFetch = previewFetch,
-                        selectedModelIds = selectedModelIds,
-                        onToggleModel = { id ->
-                            selectedModelIds = if (id in selectedModelIds) selectedModelIds - id else selectedModelIds + id
-                        },
-                        onSelectAll = { selectedModelIds = previewFetch.models.map { it.id }.toSet() },
-                        onSelectNone = { selectedModelIds = emptySet() },
                         onFetchClick = { onFetchModels(chosen, rawKey, customUrl) }
                     )
                 }
@@ -1281,29 +1113,19 @@ private fun AddProviderDialog(
         confirmButton = {
             TextButton(
                 enabled = selectedType != null &&
-                    (selectedType?.requiresApiKey == false || rawKey.isNotBlank()) &&
-                    (!previewFetch.hasFetched || previewFetch.models.isEmpty() || selectedModelIds.isNotEmpty()),
+                    (selectedType?.requiresApiKey == false || rawKey.isNotBlank()),
                 onClick = {
                     selectedType?.let { type ->
-                        val usePrefetched = previewFetch.hasFetched && previewFetch.models.isNotEmpty()
                         onSave(
                             type,
                             alias,
                             rawKey,
-                            customUrl,
-                            if (usePrefetched) selectedModelIds else null,
-                            if (usePrefetched) previewFetch.models else null
+                            customUrl
                         )
                     }
                 }
             ) {
-                Text(
-                    if (previewFetch.hasFetched && previewFetch.models.isNotEmpty()) {
-                        "Save (${selectedModelIds.size})"
-                    } else {
-                        "Save & Test"
-                    }
-                )
+                Text("Save & sync")
             }
         },
         dismissButton = {
@@ -1365,21 +1187,12 @@ private fun AddApiKeyDialog(
     onSave: (
         alias: String,
         rawKey: String,
-        customBaseUrl: String?,
-        selectedModelIds: Set<String>?,
-        prefetchedModels: List<ModelInfo>?
+        customBaseUrl: String?
     ) -> Unit
 ) {
     var alias by remember { mutableStateOf("${provider.displayName} Key") }
     var rawKey by remember { mutableStateOf("") }
     var customUrl by remember { mutableStateOf(provider.baseUrl) }
-    var selectedModelIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-
-    LaunchedEffect(previewFetch.models) {
-        if (previewFetch.models.isNotEmpty()) {
-            selectedModelIds = previewFetch.models.map { it.id }.toSet()
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1446,38 +1259,22 @@ private fun AddApiKeyDialog(
                 FetchModelsPreviewSection(
                     canFetch = !provider.type.requiresApiKey || rawKey.isNotBlank(),
                     previewFetch = previewFetch,
-                    selectedModelIds = selectedModelIds,
-                    onToggleModel = { id ->
-                        selectedModelIds = if (id in selectedModelIds) selectedModelIds - id else selectedModelIds + id
-                    },
-                    onSelectAll = { selectedModelIds = previewFetch.models.map { it.id }.toSet() },
-                    onSelectNone = { selectedModelIds = emptySet() },
                     onFetchClick = { onFetchModels(rawKey, customUrl) }
                 )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = (!provider.type.requiresApiKey || rawKey.isNotBlank()) &&
-                    (!previewFetch.hasFetched || previewFetch.models.isEmpty() || selectedModelIds.isNotEmpty()),
+                enabled = (!provider.type.requiresApiKey || rawKey.isNotBlank()),
                 onClick = {
-                    val usePrefetched = previewFetch.hasFetched && previewFetch.models.isNotEmpty()
                     onSave(
                         alias,
                         rawKey,
-                        customUrl,
-                        if (usePrefetched) selectedModelIds else null,
-                        if (usePrefetched) previewFetch.models else null
+                        customUrl
                     )
                 }
             ) {
-                Text(
-                    if (previewFetch.hasFetched && previewFetch.models.isNotEmpty()) {
-                        "Save (${selectedModelIds.size})"
-                    } else {
-                        "Save & Test"
-                    }
-                )
+                Text("Save & sync")
             }
         },
         dismissButton = {
@@ -1492,14 +1289,9 @@ private fun AddApiKeyDialog(
 private fun FetchModelsPreviewSection(
     canFetch: Boolean,
     previewFetch: PreviewModelFetchState,
-    selectedModelIds: Set<String>,
-    onToggleModel: (String) -> Unit,
-    onSelectAll: () -> Unit,
-    onSelectNone: () -> Unit,
     onFetchClick: () -> Unit
 ) {
     val palette = LocalLiquidGlassPalette.current
-    var modelSearch by remember { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LiquidGlassPillButton(
@@ -1530,83 +1322,56 @@ private fun FetchModelsPreviewSection(
         }
 
         if (previewFetch.models.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Available (${selectedModelIds.size}/${previewFetch.models.size})",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ModelFlowColors.Success
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "All",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.accent,
-                        modifier = Modifier.clickable(onClick = onSelectAll)
-                    )
-                    Text(
-                        text = "None",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.secondaryText,
-                        modifier = Modifier.clickable(onClick = onSelectNone)
-                    )
+            Text("Catalog found. Access is verified separately after saving.",
+                style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
+        }
+    }
+}
+
+@Composable
+private fun OnlineModels(providerId: String, enabled: Boolean, state: ProvidersUiState, vm: ProvidersViewModel) {
+    if (!enabled) return
+    val palette = LocalLiquidGlassPalette.current
+    val ready = state.modelsByProvider[providerId].orEmpty()
+    val disabled = state.disabledModels[providerId].orEmpty()
+    var expanded by remember(providerId) { mutableStateOf(false) }
+    val syncing = state.testingProviderId == providerId || state.isTestingAll
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val summary = when {
+                syncing -> "Refreshing…"
+                ready.isEmpty() -> "Refresh"
+                else -> ready.size.toString() + " ready"
+            }
+            Row(Modifier.weight(1f).clickable(enabled = enabled) { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("ONLINE · $summary", style = MaterialTheme.typography.labelMedium,
+                    color = palette.accent, modifier = Modifier.weight(1f))
+                if (ready.isNotEmpty() || disabled.isNotEmpty()) {
+                    Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        "Toggle online models", tint = palette.accent, modifier = Modifier.size(18.dp))
                 }
             }
-
-            if (previewFetch.models.size > 6) {
-                OutlinedTextField(
-                    value = modelSearch,
-                    onValueChange = { modelSearch = it },
-                    placeholder = { Text("Filter fetched models...") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    shape = RoundedCornerShape(12.dp),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            IconButton(onClick = { vm.testAndDiscoverModels(providerId) }, enabled = enabled && !syncing,
+                modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Refresh, "Refresh online models", modifier = Modifier.size(18.dp))
             }
-
-            val q = modelSearch.trim().lowercase()
-            val visibleModels = previewFetch.models.filter {
-                q.isEmpty() || it.displayName.lowercase().contains(q) || it.id.lowercase().contains(q)
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 180.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 4.dp)
-            ) {
-                visibleModels.forEach { model ->
-                    val checked = model.id in selectedModelIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleModel(model.id) }
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = { onToggleModel(model.id) }
-                        )
-                        Text(
-                            text = model.displayName.ifBlank { model.id },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.primaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+        }
+        if (expanded) {
+            @Composable
+            fun option(model: ModelInfo, label: String) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = palette.primaryText,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp))
+                    Switch(checked = model.isEnabled, onCheckedChange = {
+                        vm.toggleModelEnabled(model.id, providerId, it)
+                    })
                 }
+            }
+            ready.forEach { option(it, it.displayName + " · " + it.operation.label() + "\n" + it.availabilityLabel()) }
+            if (disabled.isNotEmpty()) {
+                Text("Disabled in settings", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
+                disabled.forEach { option(it, it.displayName) }
             }
         }
     }
@@ -1635,7 +1400,7 @@ private fun TestReportDialog(
                         color = ModelFlowColors.Success.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = "$workingCount Working",
+                            text = "$workingCount checked",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = ModelFlowColors.Success,
@@ -1737,7 +1502,7 @@ private fun TestReportDialog(
 
                         if (item.workingModels.isNotEmpty()) {
                             Text(
-                                text = "Working models (${item.workingModels.size}):",
+                                text = "Ready models (${item.workingModels.size}):",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ModelFlowColors.Success
@@ -1764,30 +1529,7 @@ private fun TestReportDialog(
                             }
                         }
 
-                        if (item.notWorkingModels.isNotEmpty()) {
-                            Text(
-                                text = "Not working (${item.notWorkingModels.size}):",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFFCA5A5)
-                            )
-                            item.notWorkingModels.take(8).forEach { modelName ->
-                                Text(
-                                    text = "✕ $modelName",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (item.notWorkingModels.size > 8) {
-                                Text(
-                                    text = "+${item.notWorkingModels.size - 8} more unavailable",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.secondaryText
-                                )
-                            }
-                        }
+
                     }
                 }
 

@@ -5,7 +5,7 @@ import com.modelflow.core.model.MessageRole
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderType
-import com.modelflow.core.security.KeystoreCryptoManager
+import com.modelflow.core.model.Readiness
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -42,6 +42,35 @@ class OpenAiCompatibleAdapter @Inject constructor(
     private val json: Json
 ) : AiProviderAdapter {
 
+    // Read-only, official endpoints only. A remaining balance never proves model access or free pricing.
+    suspend fun remainingBudget(type: ProviderType, base: String, key: String): Boolean? =
+        withContext(Dispatchers.IO) {
+            if (key.isBlank() || base.trimEnd('/') != type.defaultBaseUrl.trimEnd('/')) return@withContext null
+            val url = when (type) {
+                ProviderType.OPENROUTER -> "https://openrouter.ai/api/v1/key"
+                ProviderType.DEEPSEEK -> "https://api.deepseek.com/user/balance"
+                else -> return@withContext null
+            }
+            val request = Request.Builder().url(url).header("Authorization", "Bearer $key").build()
+            try {
+                val client = baseClient.newBuilder().followRedirects(false).followSslRedirects(false)
+                    .callTimeout(5, TimeUnit.SECONDS).build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 401) throw ApiHttpException(401, ErrorCategory.INVALID_API_KEY)
+                    if (!response.isSuccessful) return@withContext null
+                    val root = json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
+                    if (type == ProviderType.DEEPSEEK)
+                        return@withContext (root["is_available"] as? JsonPrimitive)?.booleanOrNull
+                    val data = root["data"] as? JsonObject ?: return@withContext null
+                    val budget = data["effective_budget"] as? JsonObject
+                    listOfNotNull(data["limit_remaining"], budget?.get("remaining_usd"))
+                        .mapNotNull { (it as? JsonPrimitive)?.content?.toBigDecimalOrNull() }
+                        .minOrNull()?.let { it.signum() > 0 }
+                }
+            } catch (_: IOException) { null }
+              catch (_: IllegalArgumentException) { null }
+        }
+
     override fun supports(providerType: ProviderType): Boolean = providerType.isOpenAiCompatible
 
     override suspend fun validateApiKey(
@@ -67,46 +96,55 @@ class OpenAiCompatibleAdapter @Inject constructor(
                 .get()
                 .build()
 
-            baseClient.newCall(request).execute().use { response ->
+            baseClient.newCall(request).apply {
+                timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            }.execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw ApiHttpException(response.code, mapHttpError(response.code))
+                    throw ApiHttpException(response.code, response.providerError(), response.retryDelayMs())
                 }
                 val body = response.body?.string().orEmpty()
                 val root = json.parseToJsonElement(body).jsonObject
                 val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
-                val isKiloGateway = providerId == ProviderType.KILO_GATEWAY.id ||
-                    normalizedBase.contains("kilo.ai", ignoreCase = true)
-                val isOvhAi = providerId == ProviderType.OVH_AI.id ||
-                    normalizedBase.contains("ovh.net", ignoreCase = true)
+                val dynamicCatalog = providerId == ProviderType.KILO_GATEWAY.id || providerId == ProviderType.OVH_AI.id
+                // Kilo explicitly grants anonymous access to free models only.
+                // https://kilo.ai/docs/gateway/authentication#anonymous-access
+                val publicKilo = providerId == ProviderType.KILO_GATEWAY.id && apiKey.isBlank() &&
+                    normalizedBase == ProviderType.KILO_GATEWAY.defaultBaseUrl
+                // OVH publishes a separate anonymous rate limit per model. Only use its
+                // official endpoint's explicit zero-cost text completions as public evidence.
+                val publicOvh = providerId == ProviderType.OVH_AI.id && apiKey.isBlank() &&
+                    normalizedBase == ProviderType.OVH_AI.defaultBaseUrl
+                val expiresAt = System.currentTimeMillis() + 15 * 60_000L
                 data.mapNotNull { elem ->
                     val obj = elem.jsonObject
                     val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val isActive = obj["active"]?.jsonPrimitive?.booleanOrNull
                     val isDeprecated = obj["deprecated"]?.jsonPrimitive?.booleanOrNull == true
                     val status = obj["status"]?.jsonPrimitive?.content?.lowercase()
-                    if (isActive == false || isDeprecated || status == "deprecated" || status == "discontinued") {
+                    if (isActive == false || isDeprecated || status in blockedStatuses ||
+                        listOf("available", "is_available", "enabled", "has_access").any {
+                            (obj[it] as? JsonPrimitive)?.booleanOrNull == false
+                        }) {
                         return@mapNotNull null
                     }
-                    val lower = id.lowercase()
-                    when {
-                        isKiloGateway -> {
-                            if (lower !in ALLOWED_KILO_MODEL_IDS) return@mapNotNull null
-                        }
-                        isOvhAi -> {
-                            if (lower !in ALLOWED_OVH_MODEL_IDS) return@mapNotNull null
-                        }
-                        else -> {
-                            val modelType = obj["type"]?.jsonPrimitive?.content?.lowercase()
-                            if (modelType in NON_CHAT_OBJECT_TYPES || isNonChatOrUselessModel(id)) {
-                                return@mapNotNull null
-                            }
-                        }
-                    }
+                    val modelType = obj["type"]?.jsonPrimitive?.content?.lowercase()
+                    if (id.isBlank() || modelType in NON_CHAT_OBJECT_TYPES ||
+                        !obj.supportsTextOutput(id) || (!dynamicCatalog && isNonChatOrUselessModel(id)))
+                        return@mapNotNull null
                     val contextLen = obj["context_length"]?.jsonPrimitive?.content?.toIntOrNull()
                         ?: obj["max_context_length"]?.jsonPrimitive?.content?.toIntOrNull()
                     val pricingObj = runCatching { obj["pricing"]?.jsonObject }.getOrNull()
                     val promptPricePerToken = pricingObj?.get("prompt")?.jsonPrimitive?.content?.toDoubleOrNull()
                     val completionPricePerToken = pricingObj?.get("completion")?.jsonPrimitive?.content?.toDoubleOrNull()
+                    if (publicKilo) {
+                        val free = (obj["isFree"] as? JsonPrimitive)?.booleanOrNull == true
+                        if (!free || pricingObj == null || "prompt" !in pricingObj || "completion" !in pricingObj ||
+                            pricingObj.values.any { (it as? JsonPrimitive)?.content?.toBigDecimalOrNull()?.signum() != 0 })
+                            return@mapNotNull null
+                    }
+                    val completionLimit = (obj["max_completion_tokens"] as? JsonPrimitive)?.intOrNull
+                    if (publicOvh && ((completionLimit ?: 0) <= 0 || !isZeroCostOvh(pricingObj)))
+                        return@mapNotNull null
                     val inputPerMillion = promptPricePerToken?.times(1_000_000.0)
                     val outputPerMillion = completionPricePerToken?.times(1_000_000.0)
                     ModelInfo(
@@ -115,8 +153,15 @@ class OpenAiCompatibleAdapter @Inject constructor(
                         displayName = id,
                         capabilities = inferCapabilities(id),
                         contextWindow = contextLen,
+                        maxOutputTokens = completionLimit?.takeIf { it > 0 },
                         inputPricePerMillionUsd = inputPerMillion,
-                        outputPricePerMillionUsd = outputPerMillion
+                        outputPricePerMillionUsd = outputPerMillion,
+                        readiness = if (publicKilo || publicOvh) Readiness.READY else Readiness.UNVERIFIED,
+                        zeroCostUntil = when {
+                            publicKilo || publicOvh -> expiresAt
+                            providerId == ProviderType.OPENROUTER.id -> routerZeroCost(normalizedBase, id, pricingObj)
+                            else -> 0L
+                        }
                     )
                 }.sortedBy { it.displayName }
             }
@@ -198,6 +243,14 @@ class OpenAiCompatibleAdapter @Inject constructor(
                 }
                 runCatching {
                     val obj = json.parseToJsonElement(data).jsonObject
+                    if (obj["error"] is JsonObject) {
+                        val error = obj["error"]!!.jsonObject
+                        val category = providerError((error["code"] as? JsonPrimitive)?.intOrNull ?: 400, data)
+                        completedSent = true
+                        trySend(StreamEvent.Error(category, category.safeMessage()))
+                        close()
+                        return
+                    }
                     val usage = obj["usage"] as? JsonObject
                     if (usage != null) {
                         inputTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: inputTokens
@@ -223,28 +276,12 @@ class OpenAiCompatibleAdapter @Inject constructor(
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val category = when {
-                    response != null -> mapHttpError(response.code)
+                    response != null -> response.providerError()
                     t is SocketTimeoutException -> ErrorCategory.TIMEOUT
                     t is IOException -> ErrorCategory.NETWORK_UNAVAILABLE
                     else -> ErrorCategory.UNKNOWN
                 }
-                val rawErrBody = runCatching { response?.body?.string() }.getOrNull().orEmpty()
-                val parsedApiMsg = runCatching {
-                    json.parseToJsonElement(rawErrBody).jsonObject["error"]
-                        ?.jsonObject?.get("message")?.jsonPrimitive?.content
-                }.getOrNull()
-                val msg = when (category) {
-                    ErrorCategory.INVALID_API_KEY -> "Invalid API key or unauthorized access."
-                    ErrorCategory.RATE_LIMIT_EXCEEDED -> "Rate limit exceeded. Please wait or switch models."
-                    ErrorCategory.INSUFFICIENT_CREDITS -> "Insufficient API credits for this provider."
-                    ErrorCategory.TIMEOUT -> "Request timed out."
-                    ErrorCategory.NETWORK_UNAVAILABLE -> "Network unavailable. Check your connection."
-                    else -> {
-                        val detail = parsedApiMsg ?: t?.message ?: "HTTP ${response?.code ?: "error"}"
-                        KeystoreCryptoManager.redactSecrets("Provider error: $detail")
-                    }
-                }
-                trySend(StreamEvent.Error(category, msg))
+                trySend(StreamEvent.Error(category, category.safeMessage(), response?.retryDelayMs()))
                 close()
             }
         }
@@ -269,29 +306,6 @@ class OpenAiCompatibleAdapter @Inject constructor(
     }
 
     companion object {
-        private val ALLOWED_KILO_MODEL_IDS = setOf(
-            "kilo-auto/free",
-            "baidu/ernie-5.5-flash-preview:free",
-            "liquid/lfm-3-1.7b:free",
-            "particle-ai/particle-1:free",
-            "recursive/flint-v1.0:free",
-            "nvidia/nemotron-3.5-super-vl:free",
-            "nvidia/nemotron-3.5-lightning:free",
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-            "openrouter/free",
-            "reflection/beam-free",
-            "stealth/glyph-cluster"
-        )
-
-        private val ALLOWED_OVH_MODEL_IDS = setOf(
-            "olala-v1.0-mini-7a1b",
-            "olala-v1.0-summarise",
-            "olala-v1.0-translate",
-            "qwen3guard-gen-0.6b",
-            "qwen3guard-gen-8b"
-        )
-
         private val NON_CHAT_OBJECT_TYPES = setOf(
             "embedding",
             "embeddings",
@@ -305,6 +319,18 @@ class OpenAiCompatibleAdapter @Inject constructor(
             "video"
         )
     }
+}
+
+internal fun JsonObject.supportsTextOutput(id: String): Boolean {
+    val arch = this["architecture"] as? JsonObject
+    val modalities = (arch?.get("output_modalities") ?: this["output_modalities"]
+        ?: this["outputModalities"]) as? JsonArray
+    if (!modalities.isNullOrEmpty()) return modalities.any {
+        val type = (it as? JsonPrimitive) ?: (it as? JsonObject)?.get("type") as? JsonPrimitive
+        type?.content.equals("text", ignoreCase = true)
+    }
+    // Some catalogs omit modality metadata. Keep incompatible protocols out of chat.
+    return NON_CHAT_KEYWORDS.none { id.contains(it, ignoreCase = true) }
 }
 
 private val NON_CHAT_KEYWORDS = listOf(
@@ -389,7 +415,7 @@ internal fun isNonChatOrUselessModel(id: String, displayName: String = id): Bool
     return false
 }
 
-class ApiHttpException(val code: Int, val category: ErrorCategory) : Exception("HTTP $code: $category")
+class ApiHttpException(val code: Int, val category: ErrorCategory, val retryMs: Long? = null) : Exception("HTTP $code: $category")
 
 internal fun ensureHttpsAndTrailingSlash(url: String): String {
     val trimmed = url.trim()

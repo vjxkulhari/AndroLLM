@@ -101,6 +101,9 @@ jobs:
 
           "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
 
+          # Pin the public v1.2.1 signer so upgrades retain access to existing app data.
+          "$TOOLS/apksigner" verify --print-certs "$APK" | grep -Fx "Signer #1 certificate SHA-256 digest: 006fc18ef07c27d161efddfe6d8d9da74fe47aa744f0b9312302377e77614e15"
+
           BADGING=$("$TOOLS/aapt2" dump badging "$APK")
           grep -F "versionCode='$VERSION_CODE'" <<< "$BADGING"
           grep -F "versionName='$VERSION_NAME'" <<< "$BADGING"

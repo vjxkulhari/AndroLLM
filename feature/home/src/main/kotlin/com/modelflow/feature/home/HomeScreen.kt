@@ -548,7 +548,7 @@ private fun PlaygroundSettingsPanel(
                     }
                     if (filteredGroups.isEmpty() && q.isNotEmpty()) {
                         DropdownMenuItem(
-                            text = { Text("No models match \"$modelSearchQuery\"") },
+                            text = { Text(if (groupedModels.isEmpty()) "No verified models yet · Try Auto" else "No models match \"$modelSearchQuery\"") },
                             onClick = {}
                         )
                     }
@@ -629,7 +629,7 @@ private fun PlaygroundSettingsPanel(
                     }
                     if (filteredDictGroups.isEmpty() && dq.isNotEmpty()) {
                         DropdownMenuItem(
-                            text = { Text("No models match \"$dictationSearchQuery\"") },
+                            text = { Text(if (groupedModels.isEmpty()) "No verified models yet · Try Auto" else "No models match \"$dictationSearchQuery\"") },
                             onClick = {}
                         )
                     }

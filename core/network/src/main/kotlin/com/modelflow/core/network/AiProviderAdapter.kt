@@ -33,7 +33,8 @@ sealed interface StreamEvent {
     ) : StreamEvent
     data class Error(
         val category: ErrorCategory,
-        val message: String
+        val message: String,
+        val retryMs: Long? = null
     ) : StreamEvent
 }
 

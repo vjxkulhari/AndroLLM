@@ -141,9 +141,7 @@ fun ChatScreen(
 
     var inputText by remember { mutableStateOf("") }
     var attachedUri by remember { mutableStateOf<Uri?>(null) }
-    val imagePicker by viewModel.imagePicker.collectAsStateWithLifecycle()
     val imagePrompt = remember(inputText, attachedUri) { ImageIntent.prompt(inputText, attachedUri != null) }
-    imagePicker?.let { ImageModelDialog(it, viewModel::generateImage, viewModel::cancelImage) }
     LaunchedEffect(viewModel) {
         viewModel.imageCompleted.collect { prompt ->
             if (ImageIntent.prompt(inputText, attachedUri != null) == prompt) inputText = ""
@@ -672,7 +670,7 @@ fun ChatScreen(
 
                     if (imagePrompt != null) {
                         Text(
-                            if (state.isOfflineMode) "Images require Online Mode" else "Image · Choose a model on send",
+                            if (state.isOfflineMode) "Images require Online Mode" else "Image · Sends directly · Provider charges may apply",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.accent,
                             modifier = Modifier.padding(horizontal = 12.dp)
@@ -861,7 +859,7 @@ fun ChatScreen(
                                             }
                                             if (filteredChatModels.isEmpty()) {
                                                 Text(
-                                                    text = if (state.groupedModels.isEmpty()) "No models synced yet" else "No models match \"$chatModelSearch\"",
+                                                    text = if (state.groupedModels.isEmpty()) "No verified models yet · Try Auto or refresh Providers" else "No models match \"$chatModelSearch\"",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = palette.secondaryText,
                                                     modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)

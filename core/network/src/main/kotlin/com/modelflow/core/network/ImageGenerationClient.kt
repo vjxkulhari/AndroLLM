@@ -1,5 +1,7 @@
 package com.modelflow.core.network
 
+import com.modelflow.core.model.ModelInfo
+import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ProviderType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -26,8 +28,11 @@ import kotlin.coroutines.resumeWithException
 // Output protocols are deliberately separate from the text catalog and VISION input support.
 enum class ImageProtocol { OPENAI_IMAGES, ROUTER_IMAGES, GEMINI_CONTENT }
 
-data class ImageOutputModel(val id: String, val protocol: ImageProtocol) {
-    val verifiedFree get() = protocol == ImageProtocol.ROUTER_IMAGES && id.endsWith(":free")
+data class ImageOutputModel(val id: String, val protocol: ImageProtocol, val zeroCostUntil: Long = 0) {
+    fun asModelInfo(providerId: String) = ModelInfo(id, providerId, id,
+        capabilities = setOf(ModelCapability.IMAGE_GENERATION),
+        operation = ModelCapability.IMAGE_GENERATION, zeroCostUntil = zeroCostUntil)
+    val verifiedFree get() = zeroCostUntil > System.currentTimeMillis()
 }
 
 class GeneratedImage(val bytes: ByteArray, val costUsd: Double?)
@@ -49,7 +54,7 @@ enum class ImageProblem(val hint: String) {
 }
 
 // Never attach the request, a remote error body, a URL or the original exception.
-class ImageFailure(val problem: ImageProblem) : Exception(problem.hint)
+class ImageFailure(val problem: ImageProblem, val retryMs: Long? = null) : Exception(problem.hint)
 
 private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.objects(key: String) = (this[key] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
@@ -95,7 +100,8 @@ class ImageGenerationClient @Inject constructor(client: OkHttpClient, private va
             val items = root.objects(if (type == ProviderType.GEMINI) "models" else "data")
             for (item in items) {
                 if (item.string("active") == "false" || item.string("deprecated") == "true" ||
-                    item.string("status") in setOf("deprecated", "discontinued", "inactive") ||
+                    item.string("status")?.lowercase() in blockedStatuses ||
+                    listOf("available", "is_available", "enabled", "has_access").any { item.string(it) == "false" } ||
                     item.string("deprecationTime") != null) continue
                 val id = if (type == ProviderType.GEMINI) item.string("name")?.removePrefix("models/")
                     else item.string("id")
@@ -120,7 +126,9 @@ class ImageGenerationClient @Inject constructor(client: OkHttpClient, private va
                     }
                     else -> continue
                 }
-                models.add(ImageOutputModel(id, protocol))
+                val until = if (type == ProviderType.OPENROUTER)
+                    routerZeroCost(base, id, item["pricing"] as? JsonObject, imageOutput = true) else 0L
+                models.add(ImageOutputModel(id, protocol, until))
             }
             page = if (type == ProviderType.GEMINI) root.string("nextPageToken")?.takeIf { it.isNotBlank() } else null
         } while (page != null)
@@ -202,22 +210,14 @@ class ImageGenerationClient @Inject constructor(client: OkHttpClient, private va
         }.build()
         val raw = suspendCancellableCoroutine<String> { continuation ->
             val call = http.newCall(req)
+            if (body == null) call.timeout().timeout(12, TimeUnit.SECONDS)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
                 override fun onResponse(call: Call, response: Response) {
                     val result = runCatching {
                         response.use {
-                            if (!it.isSuccessful) throw ImageFailure(when (it.code) {
-                                401, 403 -> ImageProblem.KEY
-                                402 -> ImageProblem.CREDITS
-                                404 -> ImageProblem.UNAVAILABLE
-                                408, 504 -> ImageProblem.TIMEOUT
-                                429 -> ImageProblem.QUOTA
-                                in 300..399 -> ImageProblem.ENDPOINT
-                                in 500..599 -> ImageProblem.NETWORK
-                                else -> ImageProblem.REJECTED
-                            })
+                            if (!it.isSuccessful) throw rejection(it)
                             val source = it.body?.source() ?: throw ImageFailure(ImageProblem.INVALID)
                             val maxBytes = if (body == null) 8L shl 20 else 24L shl 20
                             if (source.request(maxBytes + 1)) throw ImageFailure(ImageProblem.TOO_LARGE)
@@ -229,6 +229,33 @@ class ImageGenerationClient @Inject constructor(client: OkHttpClient, private va
             })
         }
         return json.parseToJsonElement(raw).jsonObject
+    }
+
+    private fun rejection(response: Response): ImageFailure {
+        // Inspect bounded error data locally only. A safety refusal always wins over HTTP status.
+        val detail = response.peekBody(8192).string().lowercase()
+        val code = response.code
+        val problem = when {
+            code in 300..399 -> ImageProblem.ENDPOINT
+            code == 408 || code == 504 -> ImageProblem.TIMEOUT
+            code >= 500 -> ImageProblem.NETWORK
+            listOf("policy", "safety", "unsafe", "moderation", "harmful", "content_filter",
+                "prohibited", "refusal", "blocked", "responsible_ai", "copyright", "content filter")
+                .any { it in detail } -> ImageProblem.REJECTED
+            code == 401 -> ImageProblem.KEY
+            code == 402 -> ImageProblem.CREDITS
+            code == 404 -> ImageProblem.UNAVAILABLE
+            code !in listOf(400, 403, 429) -> ImageProblem.REJECTED
+            "insufficient_quota" in detail || "insufficient credits" in detail ||
+                "billing_hard_limit_reached" in detail -> ImageProblem.CREDITS
+            code == 429 -> ImageProblem.QUOTA
+            "invalid_api_key" in detail || "api_key_invalid" in detail -> ImageProblem.KEY
+            listOf("model_not_found", "invalid_model", "model not found", "model is not supported",
+                "does not have access to model", "permission_denied", "model_access_denied",
+                "not authorized to access", "is not a valid model").any { it in detail } -> ImageProblem.UNAVAILABLE
+            else -> ImageProblem.REJECTED
+        }
+        return ImageFailure(problem, response.retryDelayMs())
     }
 
     private companion object {

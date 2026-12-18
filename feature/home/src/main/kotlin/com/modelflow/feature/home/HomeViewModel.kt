@@ -9,7 +9,9 @@ import com.modelflow.core.database.ApiCredentialDao
 import com.modelflow.core.database.ChatDao
 import com.modelflow.core.database.ConversationEntity
 import com.modelflow.core.database.MessageEntity
-import com.modelflow.core.database.ModelDao
+import com.modelflow.core.database.ModelHealth
+import com.modelflow.core.database.onlineReady
+import com.modelflow.core.model.ErrorCategory
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.model.ChatConversation
 import com.modelflow.core.model.ChatMessage
@@ -85,7 +87,7 @@ data class HomePlaygroundUiState(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val chatDao: ChatDao,
-    private val modelDao: ModelDao,
+    private val health: ModelHealth,
     private val providerDao: ProviderDao,
     private val credentialDao: ApiCredentialDao,
     private val analyticsDao: AnalyticsDao,
@@ -115,20 +117,9 @@ class HomeViewModel @Inject constructor(
         sessionMessages
     ) { db, mem -> db to mem }
 
-    private val activeCatalogFlow = combine(
-        modelDao.observeAllModels(),
-        providerDao.observeProviders(),
-        credentialDao.observeAllCredentials()
-    ) { modelEntities, providers, creds ->
-        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
-        val activeProviderIds = providers.filter { provider ->
-            val pType = ProviderType.fromId(provider.type)
-            provider.isEnabled &&
-                pType != ProviderType.HAL_X &&
-                pType != ProviderType.AI_SENSE &&
-                (!pType.requiresApiKey || provider.id in activeCredProviderIds)
-        }.map { it.id }.toSet()
-        modelEntities.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    private val activeCatalogFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, settings ->
+        models.filter { it.operation == ModelCapability.CHAT }
+            .onlineReady(settings.freeOnly)
     }
 
     val uiState: StateFlow<HomePlaygroundUiState> = combine(
@@ -148,33 +139,13 @@ class HomeViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val msgPair = values[2] as Pair<List<MessageEntity>, List<ChatMessage>>
         @Suppress("UNCHECKED_CAST")
-        val modelEntities = values[3] as List<com.modelflow.core.database.ModelEntity>
+        val ready = values[3] as List<ModelInfo>
         val cfg = values[4] as PlaygroundConfig
         val streaming = values[5] as Boolean
         val streamText = values[6] as String
         val error = values[7] as String?
 
-        val models = modelEntities.map {
-            ModelInfo(
-                id = it.id,
-                providerId = it.providerId,
-                displayName = it.displayName,
-                capabilities = it.capabilitiesCsv.split(",")
-                    .mapNotNull { c -> runCatching { ModelCapability.valueOf(c) }.getOrNull() }
-                    .toSet(),
-                contextWindow = it.contextWindow,
-                maxOutputTokens = it.maxOutputTokens,
-                inputPricePerMillionUsd = it.inputPricePerMillionUsd,
-                outputPricePerMillionUsd = it.outputPricePerMillionUsd,
-                isEnabled = it.isEnabled,
-                isFavorite = it.isFavorite,
-                isExcludedFromAuto = it.isExcludedFromAuto,
-                isDefault = it.isDefault,
-                averageLatencyMs = it.averageLatencyMs,
-                usageCount = it.usageCount,
-                isAvailable = it.isAvailable
-            )
-        }
+        val models = ready
 
         val dbMapped = msgPair.first.map {
             ChatMessage(
@@ -283,19 +254,43 @@ class HomeViewModel @Inject constructor(
                     lastSuccessfulRequestAt = it.lastSuccessfulRequestAt
                 )
             }
-            val models = uiState.value.availableModels
+            val settings = settingsDataStore.settingsFlow.first()
+            if (settings.isOfflineMode) {
+                errorBannerState.value = "Switch to Online Mode to use the Playground."
+                return@launch
+            }
+            val freeOnly = settings.freeOnly
+            val catalog = health.catalog.first()
+            val budget = settingsDataStore.budgetFlow.first()
+            val atLimit = analyticsRepository.reachedHardLimit(budget)
+            val models = catalog.filter { model ->
+                model.operation == ModelCapability.CHAT &&
+                    model.readiness.canTry && (!(freeOnly || atLimit) || model.isVerifiedFree(ProviderType.fromId(model.providerId)))
+            }
             val perfMap = analyticsDao.observeModelPerformance().first().associateBy { it.modelId to it.providerId }
 
-            val mode = if (cfg.selectedModel == null) RoutingMode.BALANCED else RoutingMode.MANUAL
-            val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
-            val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
-            val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
+            val mode = when {
+                cfg.selectedModel != null -> RoutingMode.MANUAL
+                freeOnly -> RoutingMode.FREE_ONLY
+                else -> RoutingMode.BALANCED
+            }
+            val advisors = catalog.filter {
+                val type = ProviderType.fromId(it.providerId)
+                it.operation == ModelCapability.DECISION && it.readiness.canTry &&
+                    type in setOf(ProviderType.HAL_X, ProviderType.AI_SENSE) &&
+                    it.scope == com.modelflow.core.database.accountScope(it.providerId, null, type.defaultBaseUrl)
+            }.associateBy { ProviderType.fromId(it.providerId) }
+            val useHalX = ProviderType.HAL_X in advisors
+            val useAiSense = ProviderType.AI_SENSE in advisors
+            val decisionAdvice = if (!freeOnly && !atLimit && mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
                 decisionProviderAdapter.adviseRouting(
                     prompt = trimmed,
                     hasImageAttachment = false,
                     useHalX = useHalX,
                     useAiSense = useAiSense
-                )
+                ) { type, failure ->
+                    advisors[type]?.let { health.observeResult(it, failure, 0, settings.privacyModeEnabled) }
+                }
             } else null
 
             val decision = modelRouter.selectModel(
@@ -311,14 +306,15 @@ class HomeViewModel @Inject constructor(
             )
 
             if (decision == null) {
-                errorBannerState.value = "No connected & enabled AI model available. Add a provider first."
+                errorBannerState.value = if (freeOnly || atLimit) "No verified free model is eligible. Check Providers and your budget."
+                    else "No connected & enabled AI model available. Add a provider first."
                 return@launch
             }
 
             val now = System.currentTimeMillis()
             val convId = activeConversationId.value ?: UUID.randomUUID().toString().also {
                 activeConversationId.value = it
-                chatDao.upsertConversation(
+                if (!settings.privacyModeEnabled) chatDao.upsertConversation(
                     ConversationEntity(
                         id = it,
                         title = trimmed.take(48),
@@ -342,7 +338,7 @@ class HomeViewModel @Inject constructor(
                 timestamp = now
             )
             sessionMessages.value = sessionMessages.value + userMsg
-            chatDao.upsertMessage(
+            if (!settings.privacyModeEnabled) chatDao.upsertMessage(
                 MessageEntity(
                     id = userMsgId,
                     conversationId = convId,
@@ -359,7 +355,8 @@ class HomeViewModel @Inject constructor(
             )
 
             val candidates = if (decision.mode != RoutingMode.MANUAL) {
-                listOf(decision.selectedModel to decision.selectedProvider) + decision.fallbackCandidates
+                listOf(decision.selectedModel to decision.selectedProvider) +
+                    decision.fallbackCandidates.take(settings.maxAutoFallbackAttempts.coerceIn(0, 6))
             } else {
                 ModelGrouping.sameModelCandidates(
                     selected = decision.selectedModel,
@@ -382,7 +379,8 @@ class HomeViewModel @Inject constructor(
             var activeReason = decision.reason
 
             try {
-                val rawHistory = chatDao.getMessages(convId).map {
+                val rawHistory = if (settings.privacyModeEnabled) sessionMessages.value.filter { it.conversationId == convId }
+                else chatDao.getMessages(convId).map {
                     ChatMessage(
                         id = it.id,
                         conversationId = it.conversationId,
@@ -428,6 +426,17 @@ class HomeViewModel @Inject constructor(
                 for ((attemptIdx, candidate) in candidates.withIndex()) {
                     val (candidateModel, candidateProvider) = candidate
                     val cred = credentialDao.getPreferredActiveCredential(candidateProvider.id)
+                    val latest = settingsDataStore.settingsFlow.first()
+                    if (latest.isOfflineMode || latest.privacyModeEnabled != settings.privacyModeEnabled) break
+                    val endpoint = health.currentEndpoint(candidateModel, cred,
+                        freeOnly || latest.freeOnly || atLimit ||
+                            analyticsRepository.reachedHardLimit(settingsDataStore.budgetFlow.first()),
+                        decision.mode != RoutingMode.MANUAL || attemptIdx > 0)
+                    if (endpoint == null || cooldownTracker.isInCooldown(candidateModel.scope)) {
+                        lastErrorMessage = "Model access changed. Refresh Providers and retry."
+                        if (attemptIdx == candidates.lastIndex) errorBannerState.value = lastErrorMessage
+                        continue
+                    }
                     val apiKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
                     if (candidateProvider.type.requiresApiKey && (cred == null || apiKey.isBlank())) {
                         lastErrorMessage = "Missing API key for ${candidateProvider.displayName}."
@@ -450,6 +459,8 @@ class HomeViewModel @Inject constructor(
                     requestStart = System.currentTimeMillis()
                     requestId = UUID.randomUUID().toString()
 
+                    var failure = ErrorCategory.UNKNOWN
+                    var retryMs: Long? = null
                     var attemptSuccess = false
                     var attemptFailed = false
                     var completedEvent: StreamEvent.Completed? = null
@@ -459,7 +470,7 @@ class HomeViewModel @Inject constructor(
                         ChatCompletionRequest(
                             providerType = candidateProvider.type,
                             providerId = candidateProvider.id,
-                            baseUrl = cred?.customBaseUrl ?: candidateProvider.baseUrl,
+                            baseUrl = endpoint,
                             apiKey = apiKey,
                             modelId = candidateModel.id,
                             messages = history,
@@ -482,15 +493,16 @@ class HomeViewModel @Inject constructor(
                                 } else {
                                     attemptFailed = true
                                     lastErrorMessage = "No reply received from ${candidateModel.displayName}."
-                                    cooldownTracker.recordFailure(candidateProvider.id)
-                                    modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                    cooldownTracker.recordFailure(candidateModel.scope)
                                 }
                             }
                             is StreamEvent.Error -> {
                                 attemptFailed = true
                                 lastErrorMessage = event.message
-                                cooldownTracker.recordFailure(candidateProvider.id)
-                                modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                                failure = event.category
+                                retryMs = event.retryMs
+                                if (event.category in listOf(ErrorCategory.SERVER_ERROR, ErrorCategory.NETWORK_UNAVAILABLE))
+                                    cooldownTracker.recordFailure(candidateModel.scope)
                             }
                         }
                     }
@@ -500,21 +512,23 @@ class HomeViewModel @Inject constructor(
                             attemptSuccess = true
                         } else {
                             lastErrorMessage = "No reply received from ${candidateModel.displayName}."
-                            cooldownTracker.recordFailure(candidateProvider.id)
-                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                            cooldownTracker.recordFailure(candidateModel.scope)
                         }
                     }
 
+                    health.observeResult(candidateModel, if (attemptSuccess) null else failure,
+                        System.currentTimeMillis() - requestStart,
+                        settings.privacyModeEnabled || settingsDataStore.settingsFlow.first().privacyModeEnabled, retryMs)
                     if (attemptSuccess) {
                         val event = completedEvent
                         val end = System.currentTimeMillis()
                         val duration = end - requestStart
                         val ttft = firstTokenTime?.let { it - requestStart }
                         val cost = costCalculator.estimateCostUsd(candidateModel, event?.inputTokens, event?.outputTokens)
-                        cooldownTracker.recordSuccess(candidateProvider.id)
+                        cooldownTracker.recordSuccess(candidateModel.scope)
                         errorBannerState.value = null
                         messageSaved = true
-                        chatDao.upsertMessage(
+                        if (!settings.privacyModeEnabled) chatDao.upsertMessage(
                             MessageEntity(
                                 id = assistantMsgId,
                                 conversationId = convId,
@@ -542,7 +556,7 @@ class HomeViewModel @Inject constructor(
                             )
                         )
                         val existingConv = chatDao.getConversation(convId)
-                        chatDao.upsertConversation(
+                        if (!settings.privacyModeEnabled) chatDao.upsertConversation(
                             ConversationEntity(
                                 id = convId,
                                 title = existingConv?.title ?: trimmed.take(48),
@@ -555,7 +569,7 @@ class HomeViewModel @Inject constructor(
                                 messageCount = history.size + 1
                             )
                         )
-                        analyticsRepository.recordRequest(
+                        if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                             RequestLog(
                                 requestId = requestId,
                                 conversationId = convId,
@@ -596,7 +610,7 @@ class HomeViewModel @Inject constructor(
                     sessionMessages.value = sessionMessages.value + finalMsg
                     if (!messageSaved) {
                         withContext(NonCancellable) {
-                            chatDao.upsertMessage(
+                            if (!settings.privacyModeEnabled) chatDao.upsertMessage(
                                 MessageEntity(
                                     id = assistantMsgId,
                                     conversationId = convId,

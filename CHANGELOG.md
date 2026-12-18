@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.2.2] - 2026-12-18
+
+### Faster provider discovery
+
+- Browse cached models while enabled providers refresh in the background. Up to three providers can refresh at once.
+- Expand a provider to see its ready models. **Free** means current zero-cost evidence, **Ready** means provider evidence or recent success, and **Verified** means a successful request in the past six hours.
+- Availability follows the active key, endpoint and model capability. Switching accounts keeps results separate.
+- AndroLLM checks spending limits for supported OpenRouter and DeepSeek accounts. Free Only excludes models with unknown pricing.
+- Invalid credentials and confirmed account-wide failures can switch a provider off. Check the account and turn it back on to retry. Temporary rate limits and network errors leave the switch on.
+
+### Images in chat
+
+- Ask for an image in English, Hindi or Hinglish, or use `/image`. Generation and Regenerate start directly without a picker. Provider charges can apply.
+- Name a model to use it exclusively. Automatic selection uses recent reliability and speed and can try another eligible model after a definite rejection. Ambiguous timeouts and safety refusals stop generation.
+- See the model used, cancel generation or save the result in chat. Incognito keeps generated images in memory unless you save them.
+
+### Installation
+
+Download **AndroLLM-v1.2.2.apk** below. Existing v1.2.1 release installations can update in place. A debug build signed with a different certificate cannot install this APK as an update.
+
 ## [1.2.1] - 2026-12-18
 
 ### Create images in Chat

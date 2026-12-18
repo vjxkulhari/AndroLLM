@@ -55,23 +55,29 @@ class AiHordeProviderAdapter @Inject constructor(
                 .get()
                 .build()
 
-            baseClient.newCall(request).execute().use { response ->
+            baseClient.newCall(request).apply {
+                timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            }.execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw ApiHttpException(response.code, mapHttpError(response.code))
+                    throw ApiHttpException(response.code, response.providerError(), response.retryDelayMs())
                 }
                 val body = response.body?.string().orEmpty()
                 val arr = json.parseToJsonElement(body).jsonArray
                 arr.mapNotNull { elem ->
                     val obj = elem.jsonObject
                     val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    if (name.trim().lowercase() !in ALLOWED_HORDE_MODEL_IDS) return@mapNotNull null
+                    if (name.isBlank() || obj["type"]?.jsonPrimitive?.content?.let { it != "text" } == true)
+                        return@mapNotNull null
                     val count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0
                     if (count <= 0) return@mapNotNull null
                     ModelInfo(
                         id = name,
                         providerId = providerId,
                         displayName = name,
-                        capabilities = setOf(ModelCapability.CHAT)
+                        capabilities = setOf(ModelCapability.CHAT),
+                        // Public anonymous text service reports live worker counts, not a static catalog.
+                        readiness = if (normalizedBase == ProviderType.AI_HORDE.defaultBaseUrl && apiKey.isBlank())
+                            com.modelflow.core.model.Readiness.READY else com.modelflow.core.model.Readiness.UNVERIFIED
                     )
                 }.sortedBy { it.displayName }
             }
@@ -112,7 +118,7 @@ class AiHordeProviderAdapter @Inject constructor(
 
         val jobId = baseClient.newCall(submitReq).execute().use { resp ->
             if (!resp.isSuccessful) {
-                emit(StreamEvent.Error(mapHttpError(resp.code), "AI Horde error (HTTP ${resp.code})."))
+                emit(StreamEvent.Error(resp.providerError(), "AI Horde error (HTTP ${resp.code}).", resp.retryDelayMs()))
                 return@flow
             }
             val body = resp.body?.string().orEmpty()
@@ -173,13 +179,5 @@ class AiHordeProviderAdapter @Inject constructor(
 
     companion object {
         private const val ANONYMOUS_KEY = "0000000000"
-        private val ALLOWED_HORDE_MODEL_IDS = setOf(
-            "koboldcpp/qwen3-1.7b",
-            "koboldcpp/llama-3.2-3b-instruct",
-            "aphrodite/thedrummer/skyfall-31b-v4.2",
-            "glm-steam-320b-a18b-v2-3.14bpw-h6-sc-exl3",
-            "koboldcpp/apertus-v1.5-8b",
-            "koboldcpp/qwen3-vl-8b-instruct-q4_k_s"
-        )
     }
 }

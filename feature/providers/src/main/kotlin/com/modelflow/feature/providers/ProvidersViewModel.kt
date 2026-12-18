@@ -5,6 +5,19 @@ import androidx.lifecycle.viewModelScope
 import com.modelflow.core.database.ApiCredentialDao
 import com.modelflow.core.database.ApiCredentialMetadataEntity
 import com.modelflow.core.database.ModelDao
+import com.modelflow.core.database.ModelHealth
+import com.modelflow.core.database.CATALOG_TTL
+import com.modelflow.core.database.accountScope
+import com.modelflow.core.database.effectiveEndpoint
+import com.modelflow.core.database.onlineReady
+import com.modelflow.core.model.ModelCapability
+import com.modelflow.core.model.RoutingMode
+import com.modelflow.core.model.ErrorCategory
+import com.modelflow.core.model.Readiness
+import com.modelflow.core.network.ApiHttpException
+import com.modelflow.core.network.ImageFailure
+import com.modelflow.core.network.ImageProblem
+import com.modelflow.core.network.ImageGenerationClient
 import com.modelflow.core.database.ModelEntity
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.database.ProviderEntity
@@ -21,9 +34,14 @@ import com.modelflow.core.security.ApiKeyVault
 import com.modelflow.core.security.KeystoreCryptoManager
 import com.modelflow.core.security.SettingsDataStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import com.modelflow.core.network.OpenAiCompatibleAdapter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +53,14 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
+internal fun ModelCapability.label() = when (this) {
+    ModelCapability.CHAT -> "Chat"
+    ModelCapability.VISION -> "Image input"
+    ModelCapability.IMAGE_GENERATION -> "Image output"
+    ModelCapability.DECISION -> "Decision"
+    else -> name.lowercase()
+}
+
 data class ProviderTestReportItem(
     val providerId: String,
     val providerName: String,
@@ -43,8 +69,7 @@ data class ProviderTestReportItem(
     val isSuccess: Boolean,
     val statusLabel: String,
     val errorDetail: String? = null,
-    val workingModels: List<String> = emptyList(),
-    val notWorkingModels: List<String> = emptyList()
+    val workingModels: List<String> = emptyList()
 )
 
 data class ProviderTestReport(
@@ -62,9 +87,6 @@ data class PreviewModelFetchState(
 
 enum class ProviderInitState {
     Idle,
-    InitializingProviders,
-    FetchingModels,
-    SavingModels,
     Ready,
     Error
 }
@@ -73,12 +95,12 @@ data class ProvidersUiState(
     val providers: List<ProviderInfo> = emptyList(),
     val keylessProviders: List<ProviderInfo> = emptyList(),
     val credentialsByProvider: Map<String, List<ApiKeyMetadata>> = emptyMap(),
-    val modelsByProvider: Map<String, List<ModelEntity>> = emptyMap(),
+    val freeOnly: Boolean = false,
+    val modelsByProvider: Map<String, List<ModelInfo>> = emptyMap(),
+    val disabledModels: Map<String, List<ModelInfo>> = emptyMap(),
     val testingProviderId: String? = null,
     val testingSearchProvider: SearchProviderType? = null,
     val isTestingAll: Boolean = false,
-    val isInitializingProviders: Boolean = false,
-    val isAddingProviderModels: Boolean = false,
     val initState: ProviderInitState = ProviderInitState.Idle,
     val initError: String? = null,
     val testReport: ProviderTestReport? = null,
@@ -94,6 +116,8 @@ class ProvidersViewModel @Inject constructor(
     private val providerDao: ProviderDao,
     private val credentialDao: ApiCredentialDao,
     private val modelDao: ModelDao,
+    private val health: ModelHealth,
+    private val images: ImageGenerationClient,
     private val keyVault: ApiKeyVault,
     private val adapterRegistry: ProviderAdapterRegistry,
     private val webSearchClient: WebSearchClient,
@@ -103,8 +127,6 @@ class ProvidersViewModel @Inject constructor(
     private val testingProviderId = MutableStateFlow<String?>(null)
     private val testingSearchProvider = MutableStateFlow<SearchProviderType?>(null)
     private val isTestingAll = MutableStateFlow(false)
-    private val isInitializingProvidersState = MutableStateFlow(false)
-    private val isAddingProviderModelsState = MutableStateFlow(false)
     private val initStateFlow = MutableStateFlow(ProviderInitState.Idle)
     private val initErrorFlow = MutableStateFlow<String?>(null)
     private val testReport = MutableStateFlow<ProviderTestReport?>(null)
@@ -114,21 +136,23 @@ class ProvidersViewModel @Inject constructor(
     val uiState: StateFlow<ProvidersUiState> = combine(
         providerDao.observeProviders(),
         credentialDao.observeAllCredentials(),
-        modelDao.observeAllModels(),
+        health.catalog,
         settingsDataStore.settingsFlow,
         testingProviderId,
         testingSearchProvider,
         isTestingAll,
         testReport,
         previewFetch,
-        statusMessage
+        statusMessage,
+        initStateFlow,
+        initErrorFlow
     ) { arr ->
         @Suppress("UNCHECKED_CAST")
         val providers = arr[0] as List<ProviderEntity>
         @Suppress("UNCHECKED_CAST")
         val creds = arr[1] as List<ApiCredentialMetadataEntity>
         @Suppress("UNCHECKED_CAST")
-        val models = arr[2] as List<ModelEntity>
+        val models = arr[2] as List<ModelInfo>
         val settings = arr[3] as AppSettings
         val testingId = arr[4] as String?
         val testingSearch = arr[5] as SearchProviderType?
@@ -154,6 +178,8 @@ class ProvidersViewModel @Inject constructor(
             availableModelsCount = entity.availableModelsCount,
             lastSuccessfulRequestAt = entity.lastSuccessfulRequestAt
         )
+        val freeOnly = settings.freeOnly
+        val ready = models.onlineReady(freeOnly)
         ProvidersUiState(
             providers = connectedKeyedProviders.map(::toProviderInfo),
             keylessProviders = builtInKeylessProviders.map(::toProviderInfo),
@@ -172,14 +198,16 @@ class ProvidersViewModel @Inject constructor(
                     )
                 }
             },
-            modelsByProvider = models.groupBy { it.providerId },
+            freeOnly = freeOnly,
+            modelsByProvider = ready.groupBy { it.providerId },
+            disabledModels = models.filter { it.readiness == Readiness.DISABLED &&
+                (!freeOnly || it.isVerifiedFree(ProviderType.fromId(it.providerId))) }
+                .distinctBy { it.providerId to it.id }.groupBy { it.providerId },
             testingProviderId = testingId,
             testingSearchProvider = testingSearch,
             isTestingAll = testingAll,
-            isInitializingProviders = isInitializingProvidersState.value,
-            isAddingProviderModels = isAddingProviderModelsState.value,
-            initState = initStateFlow.value,
-            initError = initErrorFlow.value,
+            initState = arr[10] as ProviderInitState,
+            initError = arr[11] as String?,
             testReport = report,
             previewFetch = preview,
             parallelSearchEnabled = settings.parallelSearchEnabled,
@@ -189,6 +217,11 @@ class ProvidersViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ProvidersUiState())
 
+    private val slots = kotlinx.coroutines.sync.Semaphore(3)
+    private val locks = ProviderType.entries.associate { it.id to Mutex() }
+    private val nextRefresh = mutableMapOf<String, Long>()
+    private val activeScopes = mutableMapOf<String, String>()
+
     init {
         seedDefaultProviders()
     }
@@ -197,16 +230,15 @@ class ProvidersViewModel @Inject constructor(
         seedDefaultProviders()
     }
 
+    fun consumeFirstLaunch(): Boolean =
+        initStateFlow.compareAndSet(ProviderInitState.Ready, ProviderInitState.Idle)
+
     private fun seedDefaultProviders() {
         viewModelScope.launch {
-            val settings = settingsDataStore.settingsFlow.first()
-            val shouldShowLoading = !settings.providersInitialized
-            if (shouldShowLoading) {
-                initErrorFlow.value = null
-                initStateFlow.value = ProviderInitState.InitializingProviders
-                isInitializingProvidersState.value = true
-            }
-            try {
+            initStateFlow.value = ProviderInitState.Idle
+            initErrorFlow.value = null
+            val settings = try {
+                val settings = settingsDataStore.settingsFlow.first()
                 val deletedIds = settings.deletedDefaultProviderIds
                 val defaults = ProviderType.entries
                     .filter { it.id !in deletedIds }
@@ -224,52 +256,38 @@ class ProvidersViewModel @Inject constructor(
                     }
                 providerDao.insertProvidersIfAbsent(defaults)
 
-                if (shouldShowLoading) {
-                    initStateFlow.value = ProviderInitState.FetchingModels
-                    coroutineScope {
-                        ProviderType.entries
-                            .filter { !it.requiresApiKey && it.id !in deletedIds }
-                            .map { type ->
-                                async {
-                                    val provider = providerDao.getProvider(type.id)
-                                    val existing = modelDao.getModelsForProvider(type.id)
-                                    val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
-                                        (type == ProviderType.AI_HORDE && existing.size > 6) ||
-                                        (type == ProviderType.OVH_AI && existing.size > 5)
-                                    if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
-                                        testAndDiscoverModels(type.id)
-                                    }
-                                }
-                            }
-                            .awaitAll()
-                    }
-                    initStateFlow.value = ProviderInitState.SavingModels
+                // Navigation depends only on local setup. Network discovery continues independently.
+                if (!settings.providersInitialized) {
                     settingsDataStore.updateSettings { it.copy(providersInitialized = true, onboardingCompleted = true) }
                     initStateFlow.value = ProviderInitState.Ready
-                } else {
-                    ProviderType.entries
-                        .filter { !it.requiresApiKey && it.id !in deletedIds }
-                        .forEach { type ->
-                            val provider = providerDao.getProvider(type.id)
-                            val existing = modelDao.getModelsForProvider(type.id)
-                            val needsFilteredRefresh = (type == ProviderType.KILO_GATEWAY && existing.size > 12) ||
-                                (type == ProviderType.AI_HORDE && existing.size > 6) ||
-                                (type == ProviderType.OVH_AI && existing.size > 5)
-                            if (provider?.isEnabled == true && (existing.isEmpty() || needsFilteredRefresh)) {
-                                launch { testAndDiscoverModels(type.id) }
-                            }
-                        }
                 }
-            } catch (e: Exception) {
-                if (shouldShowLoading) {
-                    initErrorFlow.value = e.message ?: "Failed to initialize default providers."
-                    initStateFlow.value = ProviderInitState.Error
-                }
-            } finally {
-                if (shouldShowLoading) {
-                    isInitializingProvidersState.value = false
-                }
+                settings
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                initErrorFlow.value = "Could not initialize local providers. Please retry."
+                initStateFlow.value = ProviderInitState.Error
+                return@launch
             }
+            if (!settings.privacyModeEnabled && !settings.isOfflineMode) refreshStale()
+        }
+    }
+
+    // Called by the activity only while visible. Never delay navigation for a network request.
+    suspend fun maintainCatalog() {
+        while (true) {
+            refreshStale()
+            delay(60_000)
+        }
+    }
+
+    private suspend fun refreshStale() = coroutineScope {
+        val active = credentialDao.observeAllCredentials().first().filter { it.isEnabled }
+            .map { it.providerId }.toSet()
+        providerDao.getAllProviders().filter {
+            it.isEnabled && (!ProviderType.fromId(it.type).requiresApiKey || it.id in active)
+        }.forEach { provider ->
+            launch { refreshProvider(provider.id, automatic = true) }
         }
     }
 
@@ -300,14 +318,23 @@ class ProvidersViewModel @Inject constructor(
         }
     }
 
+    fun setFreeOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.updateSettings {
+                it.copy(freeOnlyEnabled = enabled, defaultRoutingMode =
+                    if (!enabled && it.defaultRoutingMode == RoutingMode.FREE_ONLY) RoutingMode.SMART
+                    else it.defaultRoutingMode)
+            }
+            testReport.value = null
+        }
+    }
+
     fun toggleProviderEnabled(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
-            providerDao.setProviderEnabled(providerId, enabled)
-            if (enabled && !ProviderType.fromId(providerId).requiresApiKey) {
-                if (modelDao.getModelsForProvider(providerId).isEmpty()) {
-                    testAndDiscoverModels(providerId)
-                }
-            }
+            if (enabled) {
+                providerDao.retryProvider(providerId)
+                testAndDiscoverModels(providerId)
+            } else providerDao.setProviderEnabled(providerId, false)
         }
     }
 
@@ -339,6 +366,7 @@ class ProvidersViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
+            if (settingsDataStore.settingsFlow.first().isOfflineMode) return@launch
             previewFetch.value = PreviewModelFetchState(isFetching = true)
             val adapter = adapterRegistry.adapterFor(providerType)
             adapter.discoverModels(providerType.id, cleanBaseUrl, trimmedKey)
@@ -353,7 +381,7 @@ class ProvidersViewModel @Inject constructor(
                 .onFailure { err ->
                     previewFetch.value = PreviewModelFetchState(
                         isFetching = false,
-                        errorMessage = err.message ?: "Failed to fetch models.",
+                        errorMessage = "Could not fetch the catalog. Check the key and HTTPS endpoint.",
                         hasFetched = true
                     )
                 }
@@ -368,9 +396,7 @@ class ProvidersViewModel @Inject constructor(
         providerId: String,
         alias: String,
         rawKey: String,
-        customBaseUrl: String?,
-        selectedModelIds: Set<String>? = null,
-        prefetchedModels: List<ModelInfo>? = null
+        customBaseUrl: String?
     ) {
         viewModelScope.launch {
             val providerType = ProviderType.fromId(providerId)
@@ -406,11 +432,7 @@ class ProvidersViewModel @Inject constructor(
             }
 
             if (!providerType.requiresApiKey && trimmedKey.isEmpty()) {
-                if (prefetchedModels != null && selectedModelIds != null) {
-                    saveSelectedPrefetchedModels(providerId, prefetchedModels, selectedModelIds)
-                } else {
-                    testAndDiscoverModels(providerId)
-                }
+                testAndDiscoverModels(providerId)
                 return@launch
             }
 
@@ -431,22 +453,12 @@ class ProvidersViewModel @Inject constructor(
                 )
             )
             credentialDao.setPreferredCredential(providerId, keyId)
-            if (prefetchedModels != null && selectedModelIds != null) {
-                saveSelectedPrefetchedModels(providerId, prefetchedModels, selectedModelIds)
-                credentialDao.updateLastUsed(keyId, System.currentTimeMillis())
-            } else {
-                testAndDiscoverModels(providerId)
-            }
+            // Re-fetch for the actual saved key. Preview data may have been fetched for a different key.
+            testAndDiscoverModels(providerId)
         }
     }
 
-    private suspend fun saveSelectedPrefetchedModels(
-        providerId: String,
-        prefetchedModels: List<ModelInfo>,
-        selectedModelIds: Set<String>
-    ) {
-        val chosen = prefetchedModels.filter { it.id in selectedModelIds }
-        val now = System.currentTimeMillis()
+    private suspend fun saveCatalog(providerId: String, chosen: List<ModelInfo>) {
         modelDao.replaceModelsForProvider(
             providerId = providerId,
             newModels = chosen.map { m ->
@@ -469,18 +481,12 @@ class ProvidersViewModel @Inject constructor(
                 )
             }
         )
-        providerDao.updateConnectionStatus(
-            id = providerId,
-            status = ConnectionStatus.CONNECTED.name,
-            modelsCount = chosen.size,
-            lastSuccess = now
-        )
-        statusMessage.value = "Saved ${chosen.size} selected models."
     }
 
     fun setPreferredKey(providerId: String, keyId: String) {
         viewModelScope.launch {
             credentialDao.setPreferredCredential(providerId, keyId)
+            testAndDiscoverModels(providerId)
         }
     }
 
@@ -497,73 +503,140 @@ class ProvidersViewModel @Inject constructor(
         }
     }
 
+    private suspend fun refreshProvider(providerId: String, automatic: Boolean = false): ProviderTestReportItem? {
+        val lock = locks[providerId] ?: return null
+        if (automatic && lock.isLocked) return null
+        return try {
+            lock.withLock { slots.withPermit { refreshCatalog(providerId, automatic) } }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            val type = ProviderType.fromId(providerId)
+            ProviderTestReportItem(providerId, type.displayName, type, type.requiresApiKey, false,
+                "Refresh failed. Retry when connected.")
+        }
+    }
+
+    private suspend fun refreshCatalog(providerId: String, automatic: Boolean): ProviderTestReportItem? {
+        val provider = providerDao.getProvider(providerId)?.takeIf { it.isEnabled } ?: return null
+        val type = ProviderType.fromId(provider.type)
+        val prefs = settingsDataStore.settingsFlow.first()
+        if (prefs.isOfflineMode || prefs.privacyModeEnabled) return null
+        val cred = credentialDao.getPreferredActiveCredential(providerId)
+        fun report(success: Boolean, status: String, detail: String? = null, ready: List<String> = emptyList()) =
+            ProviderTestReportItem(providerId, provider.displayName, type, type.requiresApiKey, success,
+                status, detail, ready)
+        val base = provider.effectiveEndpoint(cred)
+        val scope = runCatching { accountScope(providerId, cred?.id, base) }.getOrNull()
+            ?: return report(false, "Check the HTTPS base URL")
+        val started = System.currentTimeMillis()
+        val previous = activeScopes.put(providerId, scope)
+        if (previous != null && previous != scope) nextRefresh.remove(previous)
+        if (automatic) {
+            if (previous == null && provider.lastSuccessfulRequestAt != null) {
+                health.cachedRefreshAt(scope, provider.lastSuccessfulRequestAt ?: 0L, started)?.let {
+                    nextRefresh[scope] = it
+                }
+            }
+            if ((nextRefresh[scope] ?: 0) > started) return null
+        }
+        nextRefresh[scope] = started + 60_000
+        val rawKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
+        if ((type.requiresApiKey || cred != null) && rawKey.isBlank())
+            return report(false, "No active API key", "Enable a saved key or check the vault.")
+        val decisions = type == ProviderType.HAL_X || type == ProviderType.AI_SENSE
+        val adapter = adapterRegistry.adapterFor(type)
+        val result = adapter.discoverModels(providerId, base, rawKey)
+        suspend fun stillCurrent(): Boolean {
+            val latest = settingsDataStore.settingsFlow.first()
+            if (latest.isOfflineMode || latest.privacyModeEnabled) return false
+            val current = providerDao.getProvider(providerId)?.takeIf { it.isEnabled } ?: return false
+            val active = credentialDao.getPreferredActiveCredential(providerId)
+            return active?.id == cred?.id && current.effectiveEndpoint(active) == base
+        }
+        if (!stillCurrent()) return null
+        val models = result.getOrElse { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            val category = (error as? ApiHttpException)?.category
+            if (category in setOf(ErrorCategory.INVALID_API_KEY, ErrorCategory.INSUFFICIENT_CREDITS,
+                    ErrorCategory.RATE_LIMIT_EXCEEDED))
+                health.record(providerId, scope, "", ModelCapability.CHAT, category, 0, (error as? ApiHttpException)?.retryMs)
+            if (category == ErrorCategory.RATE_LIMIT_EXCEEDED) {
+                val retry = (error as? ApiHttpException)?.retryMs ?: 60_000L
+                nextRefresh[scope] = started + retry.coerceIn(1000L, Long.MAX_VALUE - started)
+            } else if (category == ErrorCategory.INVALID_API_KEY || category == ErrorCategory.INSUFFICIENT_CREDITS) {
+                nextRefresh[scope] = started + CATALOG_TTL
+            }
+            providerDao.updateConnectionStatus(providerId, ConnectionStatus.ERROR.name,
+                provider.availableModelsCount, provider.lastSuccessfulRequestAt)
+            val hint = when (category) {
+                ErrorCategory.INVALID_API_KEY -> "Check active key and permissions."
+                ErrorCategory.INSUFFICIENT_CREDITS -> "Account quota or credits exhausted."
+                ErrorCategory.RATE_LIMIT_EXCEEDED -> "Rate limited. Try later."
+                else -> "Catalog refresh failed. Check connection and endpoint."
+            }
+            return report(false, hint)
+        }
+        val budget = try {
+            (adapter as? OpenAiCompatibleAdapter)?.remainingBudget(type, base, rawKey)
+        } catch (_: ApiHttpException) {
+            if (!stillCurrent()) return null
+            health.record(providerId, scope, "", ModelCapability.CHAT, ErrorCategory.INVALID_API_KEY, 0)
+            nextRefresh[scope] = started + CATALOG_TTL
+            return report(false, "Check active key and permissions.")
+        }
+        if (!stillCurrent()) return null
+        if (budget != null) health.updateBudget(scope, budget)
+        if (budget == false && type == ProviderType.DEEPSEEK) {
+            health.record(providerId, scope, "", ModelCapability.CHAT, ErrorCategory.INSUFFICIENT_CREDITS, 0)
+            return report(false, "Provider off")
+        }
+        health.refresh(scope, models)
+        saveCatalog(providerId, models)
+        if (type in setOf(ProviderType.OPENAI, ProviderType.GEMINI, ProviderType.OPENROUTER)) {
+            try {
+                val imageBase = images.endpoint(type, provider.baseUrl, cred?.customBaseUrl)
+                val outputs = images.discover(type, imageBase, rawKey)
+                if (!stillCurrent()) return null
+                health.refresh(scope, outputs.map { it.asModelInfo(providerId) }, imageOnly = true)
+            } catch (error: ImageFailure) {
+                // A missing image catalog must not revoke successful text use.
+                if (error.problem == ImageProblem.KEY && stillCurrent()) {
+                    health.record(providerId, scope, "", ModelCapability.IMAGE_GENERATION, ErrorCategory.INVALID_API_KEY, 0)
+                    return report(false, "Provider off")
+                }
+            }
+        }
+        if (!stillCurrent()) return null
+        val now = System.currentTimeMillis()
+        val refreshAt = started + CATALOG_TTL - 2 * 60_000L
+        if (!decisions) {
+            health.rememberSync(scope, now, refreshAt)
+            providerDao.updateConnectionStatus(providerId, ConnectionStatus.CONNECTED.name, models.size, now)
+            cred?.let { credentialDao.updateLastUsed(it.id, now) }
+        }
+        nextRefresh[scope] = refreshAt
+        if (automatic) return null
+        val ready = health.catalog.first().onlineReady(prefs.freeOnly)
+            .filter { it.scope == scope }.map { it.displayName + " · " + it.operation.label() }
+        val status = when {
+            budget == false -> "Spending limit reached · Only verified free models eligible"
+            decisions -> "Decision service · " + ready.size + " ready"
+            ready.isEmpty() -> "Catalog synced"
+            else -> "Catalog synced · " + ready.size + " ready"
+        }
+        return report(true, status, ready = ready)
+    }
+
     fun testAndDiscoverModels(providerId: String) {
         viewModelScope.launch {
-            val provider = providerDao.getProvider(providerId) ?: return@launch
-            val providerType = ProviderType.fromId(provider.type)
-            val cred = credentialDao.getPreferredActiveCredential(providerId)
-            val rawKey = if (providerType.requiresApiKey) {
-                if (cred == null) {
-                    statusMessage.value = "Add an active API key for ${provider.displayName} first."
-                    return@launch
-                }
-                keyVault.getKey(cred.id) ?: run {
-                    statusMessage.value = "Unable to decrypt API key."
-                    return@launch
-                }
-            } else {
-                cred?.let { keyVault.getKey(it.id) }.orEmpty()
-            }
-
             testingProviderId.value = providerId
-            val effectiveBaseUrl = cred?.customBaseUrl ?: provider.baseUrl
-            val adapter = adapterRegistry.adapterFor(providerType)
-            val result = adapter.discoverModels(providerId, effectiveBaseUrl, rawKey)
-
-            result.onSuccess { models ->
-                val now = System.currentTimeMillis()
-                modelDao.replaceModelsForProvider(
-                    providerId = providerId,
-                    newModels = models.map { m ->
-                        ModelEntity(
-                            id = m.id,
-                            providerId = m.providerId,
-                            displayName = m.displayName,
-                            capabilitiesCsv = m.capabilities.joinToString(",") { it.name },
-                            contextWindow = m.contextWindow,
-                            maxOutputTokens = m.maxOutputTokens,
-                            inputPricePerMillionUsd = m.inputPricePerMillionUsd,
-                            outputPricePerMillionUsd = m.outputPricePerMillionUsd,
-                            isEnabled = true,
-                            isFavorite = false,
-                            isExcludedFromAuto = false,
-                            isDefault = false,
-                            averageLatencyMs = null,
-                            usageCount = 0,
-                            isAvailable = true
-                        )
-                    }
-                )
-                providerDao.updateConnectionStatus(
-                    id = providerId,
-                    status = ConnectionStatus.CONNECTED.name,
-                    modelsCount = models.size,
-                    lastSuccess = now
-                )
-                cred?.let { credentialDao.updateLastUsed(it.id, now) }
-                statusMessage.value = "${provider.displayName}: ${models.size} models synced."
-            }.onFailure { err ->
-                providerDao.updateConnectionStatus(
-                    id = providerId,
-                    status = ConnectionStatus.ERROR.name,
-                    modelsCount = provider.availableModelsCount,
-                    lastSuccess = provider.lastSuccessfulRequestAt
-                )
-                statusMessage.value = KeystoreCryptoManager.redactSecrets(
-                    err.message ?: "Connection failed for ${provider.displayName}."
-                )
+            try {
+                statusMessage.value = refreshProvider(providerId)?.statusLabel
+                    ?: "Refresh requires Online Mode, an enabled provider and Incognito off."
+            } finally {
+                testingProviderId.value = null
             }
-            testingProviderId.value = null
         }
     }
 
@@ -596,6 +669,11 @@ class ProvidersViewModel @Inject constructor(
     fun testAllActiveProviders() {
         if (isTestingAll.value) return
         viewModelScope.launch {
+            val prefs = settingsDataStore.settingsFlow.first()
+            if (prefs.isOfflineMode || prefs.privacyModeEnabled) {
+                statusMessage.value = "Refresh requires Online Mode and Incognito off."
+                return@launch
+            }
             isTestingAll.value = true
             testReport.value = null
             val snapshot = uiState.value
@@ -604,117 +682,12 @@ class ProvidersViewModel @Inject constructor(
             val searchReportItems = mutableListOf<Pair<String, Boolean>>()
             var passed = 0
             var failed = 0
-            for (provider in activeAiProviders) {
-                val existingModels = snapshot.modelsByProvider[provider.id].orEmpty()
-                val cred = credentialDao.getPreferredActiveCredential(provider.id)
-                val rawKey = if (provider.type.requiresApiKey) {
-                    val decrypted = cred?.let { keyVault.getKey(it.id) }
-                    if (decrypted == null) {
-                        failed++
-                        reportItems += ProviderTestReportItem(
-                            providerId = provider.id,
-                            providerName = provider.displayName,
-                            providerType = provider.type,
-                            isApiKeyProvider = true,
-                            isSuccess = false,
-                            statusLabel = "No Active API Key",
-                            errorDetail = "No enabled API key found for this provider.",
-                            notWorkingModels = existingModels.map { it.displayName.ifBlank { it.id } }
-                        )
-                        continue
-                    }
-                    decrypted
-                } else {
-                    cred?.let { keyVault.getKey(it.id) }.orEmpty()
-                }
-                val effectiveBaseUrl = cred?.customBaseUrl ?: provider.baseUrl
-                val adapter = adapterRegistry.adapterFor(provider.type)
-                adapter.discoverModels(provider.id, effectiveBaseUrl, rawKey)
-                    .onSuccess { models ->
-                        val now = System.currentTimeMillis()
-                        modelDao.replaceModelsForProvider(
-                            providerId = provider.id,
-                            newModels = models.map { m ->
-                                ModelEntity(
-                                    id = m.id,
-                                    providerId = provider.id,
-                                    displayName = m.displayName,
-                                    capabilitiesCsv = m.capabilities.joinToString(",") { it.name },
-                                    contextWindow = m.contextWindow,
-                                    maxOutputTokens = m.maxOutputTokens,
-                                    inputPricePerMillionUsd = m.inputPricePerMillionUsd,
-                                    outputPricePerMillionUsd = m.outputPricePerMillionUsd,
-                                    isEnabled = true,
-                                    isFavorite = false,
-                                    isExcludedFromAuto = m.isExcludedFromAuto,
-                                    isDefault = false,
-                                    averageLatencyMs = null,
-                                    usageCount = 0,
-                                    isAvailable = true
-                                )
-                            }
-                        )
-                        providerDao.updateConnectionStatus(
-                            id = provider.id,
-                            status = ConnectionStatus.CONNECTED.name,
-                            modelsCount = models.size,
-                            lastSuccess = now
-                        )
-                        cred?.let { credentialDao.updateLastUsed(it.id, now) }
-                        val workingNames = models.map { it.displayName.ifBlank { it.id } }
-                        val discoveredIds = models.map { it.id }.toSet()
-                        val unavailableNames = existingModels
-                            .filter { it.id !in discoveredIds || !it.isEnabled }
-                            .map { it.displayName.ifBlank { it.id } }
-                        if (workingNames.isEmpty()) {
-                            failed++
-                            reportItems += ProviderTestReportItem(
-                                providerId = provider.id,
-                                providerName = provider.displayName,
-                                providerType = provider.type,
-                                isApiKeyProvider = provider.type.requiresApiKey,
-                                isSuccess = false,
-                                statusLabel = "No Models Available",
-                                errorDetail = "Connected, but no active models were returned.",
-                                notWorkingModels = unavailableNames
-                            )
-                        } else {
-                            passed++
-                            reportItems += ProviderTestReportItem(
-                                providerId = provider.id,
-                                providerName = provider.displayName,
-                                providerType = provider.type,
-                                isApiKeyProvider = provider.type.requiresApiKey,
-                                isSuccess = true,
-                                statusLabel = "Working (${workingNames.size} models)",
-                                workingModels = workingNames,
-                                notWorkingModels = unavailableNames
-                            )
-                        }
-                    }
-                    .onFailure { err ->
-                        providerDao.updateConnectionStatus(
-                            id = provider.id,
-                            status = ConnectionStatus.ERROR.name,
-                            modelsCount = provider.availableModelsCount,
-                            lastSuccess = provider.lastSuccessfulRequestAt
-                        )
-                        failed++
-                        val msg = err.message ?: "Request failed"
-                        val lowerMsg = msg.lowercase()
-                        val isAuthError = listOf("401", "403", "invalid", "unauthorized", "api key", "auth")
-                            .any { it in lowerMsg }
-                        reportItems += ProviderTestReportItem(
-                            providerId = provider.id,
-                            providerName = provider.displayName,
-                            providerType = provider.type,
-                            isApiKeyProvider = provider.type.requiresApiKey,
-                            isSuccess = false,
-                            statusLabel = if (isAuthError) "Invalid API Key" else "Not Working",
-                            errorDetail = msg,
-                            notWorkingModels = existingModels.map { it.displayName.ifBlank { it.id } }
-                        )
-                    }
+            val results = activeAiProviders.map { provider ->
+                async { refreshProvider(provider.id) }
+            }.awaitAll()
+            for (item in results.filterNotNull()) {
+                reportItems += item
+                if (item.isSuccess) passed++ else failed++
             }
             val enabledSearches = buildList {
                 if (snapshot.parallelSearchEnabled) add(SearchProviderType.PARALLEL)
@@ -743,7 +716,7 @@ class ProvidersViewModel @Inject constructor(
             statusMessage.value = if (passed == 0 && failed == 0) {
                 "No active providers to test."
             } else {
-                "Test complete: $passed active, $failed failed."
+                "Checked $passed services successfully, $failed failed."
             }
         }
     }

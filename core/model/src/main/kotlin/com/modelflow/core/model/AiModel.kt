@@ -11,7 +11,9 @@ enum class ModelCapability {
     REASONING,
     LONG_CONTEXT,
     FUNCTION_CALLING,
-    JSON_MODE
+    JSON_MODE,
+    IMAGE_GENERATION,
+    DECISION
 }
 
 enum class ModelPricingCategory(val displayName: String) {
@@ -21,6 +23,11 @@ enum class ModelPricingCategory(val displayName: String) {
     UNKNOWN_PRICING("Unknown Pricing"),
     DEPRECATED("Deprecated"),
     UNAVAILABLE("Unavailable")
+}
+
+enum class Readiness(val canTry: Boolean) {
+    READY(true), UNVERIFIED(true), TEMPORARY(false), RATE_LIMITED(false),
+    DENIED(false), UNSUPPORTED(false), DISABLED(false)
 }
 
 data class ModelInfo(
@@ -38,13 +45,23 @@ data class ModelInfo(
     val isDefault: Boolean = false,
     val averageLatencyMs: Long? = null,
     val usageCount: Int = 0,
-    val isAvailable: Boolean = true
+    val isAvailable: Boolean = true,
+    val readiness: Readiness = Readiness.UNVERIFIED,
+    val zeroCostUntil: Long = 0L,
+    val scope: String = "",
+    val operation: ModelCapability = ModelCapability.CHAT,
+    val verifiedByUse: Boolean = false
 ) {
-    fun isVerifiedFree(providerType: ProviderType): Boolean {
-        if (!providerType.requiresApiKey) return true
-        if (id.endsWith(":free", ignoreCase = true)) return true
-        return inputPricePerMillionUsd == 0.0 && outputPricePerMillionUsd == 0.0
-    }
+    fun isVerifiedFree(providerType: ProviderType, now: Long = System.currentTimeMillis()): Boolean =
+        providerType != ProviderType.CUSTOM && zeroCostUntil > now
+
+    fun availabilityLabel(): String = buildList {
+        if (isVerifiedFree(ProviderType.fromId(providerId))) add("Free")
+        if (readiness == Readiness.READY) {
+            add("Ready")
+            if (verifiedByUse) add("Verified")
+        }
+    }.joinToString(" · ")
 
     fun pricingCategory(providerType: ProviderType): ModelPricingCategory {
         if (!isAvailable) return ModelPricingCategory.UNAVAILABLE
@@ -52,7 +69,7 @@ data class ModelInfo(
         val inp = inputPricePerMillionUsd
         val out = outputPricePerMillionUsd
         if (inp != null && out != null) {
-            return if (inp > 0.0 || out > 0.0) ModelPricingCategory.PAID else ModelPricingCategory.FREE
+            return if (inp > 0.0 || out > 0.0) ModelPricingCategory.PAID else ModelPricingCategory.UNKNOWN_PRICING
         }
         return ModelPricingCategory.UNKNOWN_PRICING
     }

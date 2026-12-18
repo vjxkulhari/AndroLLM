@@ -17,7 +17,7 @@ object ModelGrouping {
 
     fun isChatEligible(model: ModelInfo): Boolean {
         val lower = model.id.lowercase()
-        return NON_CHAT_MARKERS.none { lower.contains(it) }
+        return model.operation in setOf(ModelCapability.CHAT, ModelCapability.VISION) && NON_CHAT_MARKERS.none { lower.contains(it) }
     }
 
     fun canonicalKey(model: ModelInfo): String {
@@ -33,7 +33,7 @@ object ModelGrouping {
 
     fun groupUniqueModels(models: List<ModelInfo>): List<GroupedChatModel> {
         return models
-            .filter { it.isEnabled && it.isAvailable && isChatEligible(it) }
+            .filter { it.readiness.canTry && it.isEnabled && it.isAvailable && isChatEligible(it) }
             .groupBy { canonicalKey(it) }
             .entries
             .map { (key, group) ->
@@ -64,7 +64,9 @@ object ModelGrouping {
         val targetKey = canonicalKey(selected)
         val matching = allModels.filter { model ->
             model.isEnabled &&
-                model.isAvailable &&
+                model.isAvailable && model.readiness.canTry && model.operation == selected.operation &&
+                !isInCooldown(model.scope.ifBlank { model.providerId }) &&
+                (!model.isExcludedFromAuto || (selected.providerId == model.providerId && selected.id == model.id)) &&
                 canonicalKey(model) == targetKey &&
                 providersById[model.providerId]?.isEnabled == true
         }
@@ -72,7 +74,7 @@ object ModelGrouping {
             compareByDescending<ModelInfo> {
                 it.id == selected.id && it.providerId == selected.providerId
             }
-                .thenBy { isInCooldown(it.providerId) }
+                .thenByDescending { it.readiness == Readiness.READY }
                 .thenBy { it.averageLatencyMs ?: Long.MAX_VALUE }
         )
         return orderedModels.mapNotNull { model ->

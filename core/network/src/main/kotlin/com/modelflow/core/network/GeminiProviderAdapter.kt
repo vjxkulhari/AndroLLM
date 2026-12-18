@@ -5,7 +5,6 @@ import com.modelflow.core.model.MessageRole
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ProviderType
-import com.modelflow.core.security.KeystoreCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -17,10 +16,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,49 +57,66 @@ class GeminiProviderAdapter @Inject constructor(
     ): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             val normalizedBase = ensureHttpsAndTrailingSlash(baseUrl)
-            val request = Request.Builder()
-                .url("${normalizedBase}models?pageSize=100&key=$apiKey")
-                .get()
-                .build()
+            val found = mutableListOf<ModelInfo>()
+            val seen = mutableSetOf<String?>()
+            var page: String? = null
+            do {
+                check(seen.add(page)) { "Repeated catalog page" }
+                val url = (normalizedBase + "models").toHttpUrl().newBuilder()
+                    .addQueryParameter("pageSize", "100")
+                    .apply { page?.let { addQueryParameter("pageToken", it) } }
+                    .build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey)
+                    .get()
+                    .build()
 
-            baseClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw ApiHttpException(response.code, mapHttpError(response.code))
-                }
-                val body = response.body?.string().orEmpty()
-                val root = json.parseToJsonElement(body).jsonObject
-                val models = root["models"]?.jsonArray ?: JsonArray(emptyList())
-                models.mapNotNull { elem ->
-                    val obj = elem.jsonObject
-                    val methods = obj["supportedGenerationMethods"]?.jsonArray
-                        ?.mapNotNull { it.jsonPrimitive.content }
-                        .orEmpty()
-                    if ("generateContent" !in methods) return@mapNotNull null
-                    if (obj.containsKey("deprecationTime")) return@mapNotNull null
-
-                    val fullName = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val id = fullName.removePrefix("models/")
-                    val displayName = obj["displayName"]?.jsonPrimitive?.content ?: id
-                    if (!isAllowedGeminiModel(id, displayName)) {
-                        return@mapNotNull null
+                baseClient.newCall(request).apply {
+                    timeout().timeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                }.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw ApiHttpException(response.code, response.providerError(), response.retryDelayMs())
                     }
-                    val inputLimit = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
-                    val outputLimit = obj["outputTokenLimit"]?.jsonPrimitive?.intOrNull
-                    ModelInfo(
-                        id = id,
-                        providerId = providerId,
-                        displayName = displayName,
-                        capabilities = setOf(
-                            ModelCapability.CHAT,
-                            ModelCapability.STREAMING,
-                            ModelCapability.VISION,
-                            ModelCapability.LONG_CONTEXT
-                        ),
-                        contextWindow = inputLimit,
-                        maxOutputTokens = outputLimit
-                    )
-                }.sortedBy { it.displayName }
-            }
+                    val body = response.body?.string().orEmpty()
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val models = root["models"]?.jsonArray ?: JsonArray(emptyList())
+                    page = (root["nextPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    models.mapNotNullTo(found) { elem ->
+                        val obj = elem.jsonObject
+                        val methods = obj["supportedGenerationMethods"]?.jsonArray
+                            ?.mapNotNull { it.jsonPrimitive.content }
+                            .orEmpty()
+                        if ("generateContent" !in methods) return@mapNotNullTo null
+                        if (obj.containsKey("deprecationTime")) return@mapNotNullTo null
+
+                        val fullName = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNullTo null
+                        val id = fullName.removePrefix("models/")
+                        val displayName = obj["displayName"]?.jsonPrimitive?.content ?: id
+                        if (id.isBlank() || !obj.supportsTextOutput(id) ||
+                            (obj["status"] as? JsonPrimitive)?.content?.lowercase() in blockedStatuses ||
+                            listOf("active", "available", "enabled", "has_access").any {
+                                (obj[it] as? JsonPrimitive)?.content == "false"
+                            }) return@mapNotNullTo null
+                        val inputLimit = obj["inputTokenLimit"]?.jsonPrimitive?.intOrNull
+                        val outputLimit = obj["outputTokenLimit"]?.jsonPrimitive?.intOrNull
+                        ModelInfo(
+                            id = id,
+                            providerId = providerId,
+                            displayName = displayName,
+                            capabilities = setOf(
+                                ModelCapability.CHAT,
+                                ModelCapability.STREAMING,
+                                ModelCapability.VISION,
+                                ModelCapability.LONG_CONTEXT
+                            ),
+                            contextWindow = inputLimit,
+                            maxOutputTokens = outputLimit
+                        )
+                    }
+                }
+            } while (page != null)
+            found.distinctBy { it.id }.sortedBy { it.displayName }
         }
     }
 
@@ -139,9 +157,10 @@ class GeminiProviderAdapter @Inject constructor(
             })
         }
 
-        val url = "${normalizedBase}models/${request.modelId}:streamGenerateContent?alt=sse&key=${request.apiKey}"
+        val url = "${normalizedBase}models/${request.modelId}:streamGenerateContent?alt=sse"
         val httpRequest = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", request.apiKey)
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
@@ -186,83 +205,17 @@ class GeminiProviderAdapter @Inject constructor(
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                 val category = when {
-                    response != null -> mapHttpError(response.code)
+                    response != null -> response.providerError()
                     t is SocketTimeoutException -> ErrorCategory.TIMEOUT
                     t is IOException -> ErrorCategory.NETWORK_UNAVAILABLE
                     else -> ErrorCategory.UNKNOWN
                 }
-                val rawErrBody = runCatching { response?.body?.string() }.getOrNull().orEmpty()
-                val parsedApiMsg = runCatching {
-                    json.parseToJsonElement(rawErrBody).jsonObject["error"]
-                        ?.jsonObject?.get("message")?.jsonPrimitive?.content
-                }.getOrNull()
-                val detail = parsedApiMsg ?: t?.message ?: "HTTP ${response?.code ?: category.name}"
-                trySend(StreamEvent.Error(category, KeystoreCryptoManager.redactSecrets("Gemini error: $detail")))
+                trySend(StreamEvent.Error(category, category.safeMessage(), response?.retryDelayMs()))
                 close()
             }
         }
 
         val eventSource = EventSources.createFactory(client).newEventSource(httpRequest, listener)
         awaitClose { eventSource.cancel() }
-    }
-
-    private fun isAllowedGeminiModel(id: String, displayName: String): Boolean {
-        val lowerId = id.trim().lowercase()
-        if (lowerId in ALLOWED_GEMINI_MODEL_IDS) return true
-        val normalizedDisplay = displayName
-            .trim()
-            .lowercase()
-            .replace("(google ai studio)", "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return normalizedDisplay in ALLOWED_GEMINI_DISPLAY_NAMES
-    }
-
-    private companion object {
-        val ALLOWED_GEMINI_MODEL_IDS = setOf(
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-3.5-flash",
-            "gemma-4-31b-it",
-            "gemma-4-26b-it",
-            "gemma-4-26b-a4b-it",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-3.7-flash",
-            "gemini-3.8-flash",
-            "gemini-flash-latest",
-            "gemini-flash-lite-latest",
-            "gemini-robotics-er-2-preview",
-            "gemini-robotics-er-2.0-preview"
-        )
-
-        val ALLOWED_GEMINI_DISPLAY_NAMES = setOf(
-            "gemini 2.5 flash",
-            "gemini 2.5 flash-lite",
-            "gemini 2.5 flash lite",
-            "gemini 3 flash preview",
-            "gemini 3.1 flash lite preview",
-            "gemini 3.1 flash-lite preview",
-            "gemini 3.5 flash",
-            "gemma 4 31b it",
-            "gemma 4 26b it",
-            "gemini 3.1 flash-lite",
-            "gemini 3.1 flash lite",
-            "gemini 3.5 flash lite",
-            "gemini 3.5 flash-lite",
-            "gemini 3.6 flash",
-            "gemini 3.7 flash",
-            "gemini 3.8 flash",
-            "gemini flash latest",
-            "gemini flash (latest alias)",
-            "gemini flash lite latest",
-            "gemini flash-lite latest",
-            "gemini flash lite (latest alias)",
-            "gemini robotics-er 2 preview",
-            "gemini robotics-er 2.0 preview"
-        )
     }
 }

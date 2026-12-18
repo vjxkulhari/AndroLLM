@@ -34,6 +34,9 @@ internal object ImageIntent {
         val s = raw.lowercase().replace(spaces, " ")
         if (s.startsWith("/") || meta.containsMatchIn(s) || quoted.containsMatchIn(s)) return null
         if (directArt.containsMatchIn(s)) return raw
+        if (ImageModelRequest.hasCreationCue(s) && creation.containsMatchIn(s) &&
+            (subject.containsMatchIn(s) || hindiRequest.containsMatchIn(s) || words("draw|paint").containsMatchIn(s)))
+            return raw
         if (!subject.containsMatchIn(s) || !creation.containsMatchIn(s)) return null
         return raw.takeIf { request.containsMatchIn(s) || hindiRequest.containsMatchIn(s) || nounFirst.containsMatchIn(s) }
     }

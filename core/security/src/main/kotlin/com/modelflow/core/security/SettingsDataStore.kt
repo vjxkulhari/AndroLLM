@@ -35,6 +35,7 @@ class SettingsDataStore @Inject constructor(
         val GLASS_INTENSITY = stringPreferencesKey("glass_intensity")
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val FREE_ONLY = booleanPreferencesKey("free_only_enabled")
         val DEFAULT_ROUTING_MODE = stringPreferencesKey("default_routing_mode")
         val TEMPERATURE = floatPreferencesKey("temperature")
         val TOP_P = floatPreferencesKey("top_p")
@@ -82,6 +83,7 @@ class SettingsDataStore @Inject constructor(
         glassIntensity = this[Keys.GLASS_INTENSITY]?.let { runCatching { GlassIntensity.valueOf(it) }.getOrNull() } ?: GlassIntensity.BALANCED,
         animationsEnabled = this[Keys.ANIMATIONS_ENABLED] ?: true,
         hapticFeedbackEnabled = this[Keys.HAPTICS_ENABLED] ?: true,
+        freeOnlyEnabled = this[Keys.FREE_ONLY] ?: false,
         defaultRoutingMode = this[Keys.DEFAULT_ROUTING_MODE]?.let { runCatching { RoutingMode.valueOf(it) }.getOrNull() } ?: RoutingMode.SMART,
         temperature = this[Keys.TEMPERATURE] ?: 0.7f,
         topP = this[Keys.TOP_P] ?: 1.0f,
@@ -137,6 +139,7 @@ class SettingsDataStore @Inject constructor(
             prefs[Keys.GLASS_INTENSITY] = updated.glassIntensity.name
             prefs[Keys.ANIMATIONS_ENABLED] = updated.animationsEnabled
             prefs[Keys.HAPTICS_ENABLED] = updated.hapticFeedbackEnabled
+            prefs[Keys.FREE_ONLY] = updated.freeOnlyEnabled
             prefs[Keys.DEFAULT_ROUTING_MODE] = updated.defaultRoutingMode.name
             prefs[Keys.TEMPERATURE] = updated.temperature
             prefs[Keys.TOP_P] = updated.topP

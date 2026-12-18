@@ -41,8 +41,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.modelflow.core.database.ApiCredentialDao
-import com.modelflow.core.database.ModelDao
-import com.modelflow.core.database.ModelEntity
+import com.modelflow.core.database.ModelHealth
+import com.modelflow.core.database.onlineReady
+import com.modelflow.core.model.ModelInfo
+import com.modelflow.core.model.ModelCapability
+import com.modelflow.core.model.ErrorCategory
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.designsystem.components.LiquidGlassBackground
 import com.modelflow.core.designsystem.components.LiquidGlassCard
@@ -84,7 +87,7 @@ data class PlaygroundResult(
 )
 
 data class PlaygroundUiState(
-    val models: List<ModelEntity> = emptyList(),
+    val models: List<ModelInfo> = emptyList(),
     val selectedKeys: Set<Pair<String, String>> = emptySet(),
     val webSearchEnabled: Boolean = false,
     val selectedSearchEngineId: String = "auto",
@@ -106,7 +109,7 @@ data class PlaygroundUiState(
 
 @HiltViewModel
 class PlaygroundViewModel @Inject constructor(
-    modelDao: ModelDao,
+    private val health: ModelHealth,
     private val providerDao: ProviderDao,
     private val credentialDao: ApiCredentialDao,
     private val keyVault: ApiKeyVault,
@@ -121,19 +124,9 @@ class PlaygroundViewModel @Inject constructor(
     private val webSearchError = MutableStateFlow<String?>(null)
     private val results = MutableStateFlow<Map<Pair<String, String>, PlaygroundResult>>(emptyMap())
 
-    private val activeModelsFlow = combine(
-        modelDao.observeAllModels(),
-        providerDao.observeProviders(),
-        credentialDao.observeAllCredentials()
-    ) { models, providers, creds ->
-        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
-        val activeProviderIds = providers.filter { provider ->
-            provider.isEnabled && (
-                !ProviderType.fromId(provider.type).requiresApiKey ||
-                    provider.id in activeCredProviderIds
-                )
-        }.map { it.id }.toSet()
-        models.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    private val activeModelsFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, prefs ->
+        models.filter { it.operation == ModelCapability.CHAT }
+            .onlineReady(prefs.freeOnly)
     }
 
     val uiState: StateFlow<PlaygroundUiState> = combine(
@@ -158,7 +151,7 @@ class PlaygroundViewModel @Inject constructor(
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
-    fun toggleModel(model: ModelEntity) {
+    fun toggleModel(model: ModelInfo) {
         val key = model.id to model.providerId
         selectedKeys.update { current ->
             if (key in current) current - key else current + key
@@ -193,9 +186,10 @@ class PlaygroundViewModel @Inject constructor(
             webSearchResponse.value = null
             webSearchError.value = null
 
+            val searchSettings = settingsDataStore.settingsFlow.first()
+            if (searchSettings.isOfflineMode) return@launch
             val effectivePrompt = if (useWebSearch) {
                 isSearchingWeb.value = true
-                val searchSettings = settingsDataStore.settingsFlow.first()
                 val enabledEngines = buildList {
                     if (searchSettings.parallelSearchEnabled) add(SearchProviderType.PARALLEL)
                     if (searchSettings.keenableSearchEnabled) add(SearchProviderType.KEENABLE)
@@ -238,6 +232,13 @@ class PlaygroundViewModel @Inject constructor(
                     val provider = providerDao.getProvider(providerId) ?: return@launch
                     val providerType = ProviderType.fromId(provider.type)
                     val cred = credentialDao.getPreferredActiveCredential(providerId)
+                    val model = uiState.value.models.find { it.id == modelId && it.providerId == providerId }
+                    val endpoint = model?.let { health.currentEndpoint(it, cred,
+                        searchSettings.freeOnly, false) }
+                    if (model == null || endpoint == null) {
+                        results.update { it + (key to PlaygroundResult(modelId, providerId, "Model no longer available.", false)) }
+                        return@launch
+                    }
                     val apiKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
                     if (providerType.requiresApiKey && apiKey.isBlank()) {
                         results.update { map ->
@@ -253,7 +254,7 @@ class PlaygroundViewModel @Inject constructor(
                         ChatCompletionRequest(
                             providerType = providerType,
                             providerId = providerId,
-                            baseUrl = cred?.customBaseUrl ?: provider.baseUrl,
+                            baseUrl = endpoint,
                             apiKey = apiKey,
                             modelId = modelId,
                             messages = listOf(
@@ -275,6 +276,8 @@ class PlaygroundViewModel @Inject constructor(
                                 }
                             }
                             is StreamEvent.Completed -> {
+                                health.observeResult(model, if (buf.isBlank()) ErrorCategory.UNKNOWN else null,
+                                    System.currentTimeMillis() - start, searchSettings.privacyModeEnabled)
                                 results.update { map ->
                                     map + (key to PlaygroundResult(
                                         modelId = modelId,
@@ -287,6 +290,8 @@ class PlaygroundViewModel @Inject constructor(
                                 }
                             }
                             is StreamEvent.Error -> {
+                                health.observeResult(model, event.category, System.currentTimeMillis() - start,
+                                    searchSettings.privacyModeEnabled, event.retryMs)
                                 results.update { map ->
                                     map + (key to PlaygroundResult(modelId, providerId, event.message, false))
                                 }
@@ -326,7 +331,8 @@ fun PlaygroundScreen(
 
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.models, key = { "${it.providerId}_${it.id}" }) { model ->
+                    if (state.models.isEmpty()) item { Text("No ready online models yet") }
+            items(state.models, key = { "${it.providerId}_${it.id}" }) { model ->
                         val selected = (model.id to model.providerId) in state.selectedKeys
                         LiquidGlassChip(
                             selected = selected,

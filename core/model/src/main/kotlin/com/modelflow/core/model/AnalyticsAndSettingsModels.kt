@@ -125,5 +125,8 @@ data class AppSettings(
     val keenableSearchEnabled: Boolean = true,
     val deletedDefaultProviderIds: Set<String> = emptySet(),
     val isOfflineMode: Boolean = false,
-    val selectedOfflineModelId: String? = null
-)
+    val selectedOfflineModelId: String? = null,
+    val freeOnlyEnabled: Boolean = false
+) {
+    val freeOnly: Boolean get() = freeOnlyEnabled || defaultRoutingMode == RoutingMode.FREE_ONLY
+}

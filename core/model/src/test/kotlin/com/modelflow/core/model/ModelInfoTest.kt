@@ -21,14 +21,17 @@ class ModelInfoTest {
     }
 
     @Test
-    fun `zero price or keyless or free suffix is verified free`() {
+    fun `only current scoped pricing evidence establishes free access`() {
         val zeroPriced = ModelInfo("m1", "openrouter", "M1", inputPricePerMillionUsd = 0.0, outputPricePerMillionUsd = 0.0)
         val freeSuffix = ModelInfo("llama:free", "openrouter", "Llama Free")
         val keyless = ModelInfo("kilo-auto/free", "kilo_gateway", "Kilo Auto")
 
-        assertTrue(zeroPriced.isVerifiedFree(ProviderType.OPENROUTER))
-        assertTrue(freeSuffix.isVerifiedFree(ProviderType.OPENROUTER))
-        assertTrue(keyless.isVerifiedFree(ProviderType.KILO_GATEWAY))
-        assertEquals(ModelPricingCategory.FREE, zeroPriced.pricingCategory(ProviderType.OPENROUTER))
+        assertFalse(zeroPriced.isVerifiedFree(ProviderType.OPENROUTER))
+        assertFalse(freeSuffix.isVerifiedFree(ProviderType.OPENROUTER))
+        assertFalse(keyless.isVerifiedFree(ProviderType.KILO_GATEWAY))
+        val accountEvidence = zeroPriced.copy(zeroCostUntil = 101)
+        assertTrue(accountEvidence.isVerifiedFree(ProviderType.OPENROUTER, 100))
+        assertFalse(accountEvidence.isVerifiedFree(ProviderType.OPENROUTER, 101))
+        assertFalse(accountEvidence.isVerifiedFree(ProviderType.CUSTOM, 100))
     }
 }

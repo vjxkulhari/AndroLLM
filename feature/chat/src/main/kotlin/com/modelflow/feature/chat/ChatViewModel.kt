@@ -9,7 +9,8 @@ import com.modelflow.core.database.ApiCredentialDao
 import com.modelflow.core.database.ChatDao
 import com.modelflow.core.database.ConversationEntity
 import com.modelflow.core.database.MessageEntity
-import com.modelflow.core.database.ModelDao
+import com.modelflow.core.database.ModelHealth
+import com.modelflow.core.database.onlineReady
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.locallm.CompatibilityStatus
 import com.modelflow.core.locallm.DeviceCompatibilityChecker
@@ -112,7 +113,7 @@ class ChatViewModel @Inject constructor(
     private val images: ImageChatService,
     internal val imageMedia: ChatImageMedia,
     private val chatDao: ChatDao,
-    private val modelDao: ModelDao,
+    private val health: ModelHealth,
     private val providerDao: ProviderDao,
     private val credentialDao: ApiCredentialDao,
     private val analyticsDao: AnalyticsDao,
@@ -178,10 +179,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private var activeStreamJob: Job? = null
-    private val picker = MutableStateFlow<ImagePicker?>(null)
-    internal val imagePicker: StateFlow<ImagePicker?> = picker
     internal val imageCompleted = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    private var previousImage: Pair<String, String>? = null
     private var imageTask: Job? = null
     private var transientChatId: String? = null
     private var imagePrivacy: Boolean? = null
@@ -199,7 +197,6 @@ class ChatViewModel @Inject constructor(
                     if (!privateMode && privateTurns.isNotEmpty()) {
                         sessionMessages.value = sessionMessages.value.filterNot { it.id in privateTurns }
                         privateTurns.clear()
-                        previousImage = null
                     }
                 }
         }
@@ -214,20 +211,9 @@ class ChatViewModel @Inject constructor(
         dbMessages to memMessages
     }
 
-    private val activeCatalogFlow = combine(
-        modelDao.observeAllModels(),
-        providerDao.observeProviders(),
-        credentialDao.observeAllCredentials()
-    ) { modelEntities, providers, creds ->
-        val activeCredProviderIds = creds.filter { it.isEnabled }.map { it.providerId }.toSet()
-        val activeProviderIds = providers.filter { provider ->
-            val pType = ProviderType.fromId(provider.type)
-            provider.isEnabled &&
-                pType != ProviderType.HAL_X &&
-                pType != ProviderType.AI_SENSE &&
-                (!pType.requiresApiKey || provider.id in activeCredProviderIds)
-        }.map { it.id }.toSet()
-        modelEntities.filter { it.isEnabled && it.isAvailable && it.providerId in activeProviderIds }
+    private val activeCatalogFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, settings ->
+        models.filter { it.operation == ModelCapability.CHAT }
+            .onlineReady(settings.freeOnly)
     }
 
     val uiState: StateFlow<ChatUiState> = combine(
@@ -255,7 +241,7 @@ class ChatViewModel @Inject constructor(
         val msgs = msgPair.first
         val memMsgs = msgPair.second
         @Suppress("UNCHECKED_CAST")
-        val modelEntities = values[3] as List<com.modelflow.core.database.ModelEntity>
+        val ready = values[3] as List<ModelInfo>
         @Suppress("UNCHECKED_CAST")
         val overridePair = values[4] as Pair<String, String>?
         val mode = values[5] as RoutingMode
@@ -265,27 +251,7 @@ class ChatViewModel @Inject constructor(
         val error = values[9] as String?
         val offline = values[10] as OfflineUiSnapshot
 
-        val models = modelEntities.map {
-            ModelInfo(
-                id = it.id,
-                providerId = it.providerId,
-                displayName = it.displayName,
-                capabilities = it.capabilitiesCsv.split(",")
-                    .mapNotNull { cap -> runCatching { ModelCapability.valueOf(cap) }.getOrNull() }
-                    .toSet(),
-                contextWindow = it.contextWindow,
-                maxOutputTokens = it.maxOutputTokens,
-                inputPricePerMillionUsd = it.inputPricePerMillionUsd,
-                outputPricePerMillionUsd = it.outputPricePerMillionUsd,
-                isEnabled = it.isEnabled,
-                isFavorite = it.isFavorite,
-                isExcludedFromAuto = it.isExcludedFromAuto,
-                isDefault = it.isDefault,
-                averageLatencyMs = it.averageLatencyMs,
-                usageCount = it.usageCount,
-                isAvailable = it.isAvailable
-            )
-        }
+        val models = ready.onlineReady(mode == RoutingMode.FREE_ONLY)
 
         val selectedModel = overridePair?.let { (mId, pId) ->
             models.find { it.id == mId && it.providerId == pId }
@@ -477,7 +443,6 @@ class ChatViewModel @Inject constructor(
     }
 
     internal fun cancelImage() {
-        picker.value = null
         imagePrivacy = null
         val task = imageTask ?: return
         imageTask = null
@@ -501,11 +466,13 @@ class ChatViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 if (imageTask == coroutineContext[Job]) {
-                    errorBannerState.value = ((e as? ImageFailure)?.problem ?: ImageProblem.NETWORK).hint
+                    errorBannerState.value = (e as? ImageRouteError)?.hint
+                        ?: ((e as? ImageFailure)?.problem ?: ImageProblem.NETWORK).hint
                 }
             } finally {
                 if (imageTask == coroutineContext[Job]) {
                     imageTask = null
+                    imagePrivacy = null
                     isStreamingState.value = false
                     streamingContentState.value = ""
                 }
@@ -514,53 +481,41 @@ class ChatViewModel @Inject constructor(
         imageTask?.start()
     }
 
-    private fun chooseImage(prompt: String, regenerate: Pair<String, String>? = null) {
+    private fun sendImage(prompt: String, regenerate: Boolean = false) {
         if (prompt.isBlank()) {
             errorBannerState.value = "Add a description after /image, for example /image a lake at sunrise."
             return
         }
-        val selected = regenerate ?: selectedModelOverride.value
+        val conversation = activeConversationId.value
+        val mode = routingModeState.value
+        val selected = selectedModelOverride.value
             ?: uiState.value.selectedModel?.takeIf { it.isDefault }?.let { it.id to it.providerId }
         runImageTask("Finding image models…") {
-            val options = images.prepare(prompt, activeConversationId.value, routingModeState.value, selected, previousImage)
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (options.choices.isEmpty()) errorBannerState.value = options.note
-            else {
-                imagePrivacy = options.privateMode
-                picker.value = options
+            val privateMode = settingsDataStore.settingsFlow.first().privacyModeEnabled
+            imagePrivacy = privateMode
+            val turn = images.generate(prompt, conversation, mode, selected, privateMode) {
+                streamingContentState.value = it
             }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (conversation != activeConversationId.value) return@runImageTask
+            if (privateMode && conversation == null) transientChatId = turn.conversationId
+            privateTurns.addAll(turn.transientMessages.map { it.id })
+            activeConversationId.value = turn.conversationId
+            sessionMessages.value = sessionMessages.value + turn.transientMessages
+            if (!regenerate) imageCompleted.tryEmit(prompt)
         }
     }
 
     internal fun regenerateImage(message: ChatMessage) {
         val image = message.image ?: return
-        if (message.conversationId != activeConversationId.value) return
-        chooseImage(image.prompt, message.metadata?.let { it.modelId to it.providerId })
-    }
-
-    internal fun generateImage(choice: ImageChoice) {
-        val request = picker.value ?: return
-        if (choice !in request.choices || request.routing != routingModeState.value ||
-            request.conversationId != activeConversationId.value) return
-        picker.value = null
-        runImageTask("Generating image with " + choice.type.displayName + "…") {
-            val turn = images.generate(request, choice)
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (request.conversationId != activeConversationId.value) return@runImageTask
-            if (request.privateMode && request.conversationId == null) transientChatId = turn.conversationId
-            privateTurns.addAll(turn.transientMessages.map { it.id })
-            activeConversationId.value = turn.conversationId
-            sessionMessages.value = sessionMessages.value + turn.transientMessages
-            previousImage = choice.identity
-            imageCompleted.tryEmit(request.prompt)
-        }
+        if (message.conversationId == activeConversationId.value) sendImage(image.prompt, regenerate = true)
     }
 
     fun sendMessage(promptText: String, hasAttachment: Boolean = false) {
         val trimmed = promptText.trim()
-        if (trimmed.isEmpty() || isStreamingState.value || picker.value != null || activeStreamJob?.isActive == true) return
+        if (trimmed.isEmpty() || isStreamingState.value || activeStreamJob?.isActive == true) return
         ImageIntent.prompt(trimmed, hasAttachment)?.let {
-            chooseImage(it)
+            sendImage(it)
             return
         }
 
@@ -742,9 +697,18 @@ class ChatViewModel @Inject constructor(
                     lastSuccessfulRequestAt = it.lastSuccessfulRequestAt
                 )
             }
-            val models = uiState.value.availableModels
+            val freeOnly = settings.freeOnly || routingModeState.value == RoutingMode.FREE_ONLY
+            val catalog = health.catalog.first()
+            val budget = settingsDataStore.budgetFlow.first()
+            val atLimit = analyticsRepository.reachedHardLimit(budget)
+            val models = catalog.filter { model ->
+                model.operation == (if (hasAttachment) ModelCapability.VISION else ModelCapability.CHAT) &&
+                    model.readiness.canTry && (!(freeOnly || atLimit) || model.isVerifiedFree(ProviderType.fromId(model.providerId)))
+            }
             if (providers.none { it.isEnabled } || models.isEmpty()) {
-                errorBannerState.value = "No usable provider or model is ready yet. Please open the Providers page to configure or enable a provider."
+                errorBannerState.value = if (atLimit) "Spending limit reached. No verified free models are eligible."
+                    else if (freeOnly) "No verified free models. Refresh your providers or check quota."
+                    else "No usable provider or model is ready yet. Please open the Providers page to configure or enable a provider."
                 return@launch
             }
             val perfMap = analyticsDao.observeModelPerformance().first()
@@ -752,20 +716,28 @@ class ChatViewModel @Inject constructor(
 
             val manualPair = selectedModelOverride.value
             val effectiveManual = manualPair ?: uiState.value.selectedModel?.let { it.id to it.providerId }
-            val mode = routingModeState.value
+            val mode = if (freeOnly && routingModeState.value != RoutingMode.MANUAL) RoutingMode.FREE_ONLY else routingModeState.value
             val routingStartMs = System.currentTimeMillis()
             if (mode != RoutingMode.MANUAL) {
                 autoSwitchStatusState.value = "Analyzing prompt..."
             }
-            val useHalX = providers.any { it.type == ProviderType.HAL_X && it.isEnabled }
-            val useAiSense = providers.any { it.type == ProviderType.AI_SENSE && it.isEnabled }
-            val decisionAdvice = if (mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
+            val advisors = catalog.filter {
+                val type = ProviderType.fromId(it.providerId)
+                it.operation == ModelCapability.DECISION && it.readiness.canTry &&
+                    type in setOf(ProviderType.HAL_X, ProviderType.AI_SENSE) &&
+                    it.scope == com.modelflow.core.database.accountScope(it.providerId, null, type.defaultBaseUrl)
+            }.associateBy { ProviderType.fromId(it.providerId) }
+            val useHalX = ProviderType.HAL_X in advisors
+            val useAiSense = ProviderType.AI_SENSE in advisors
+            val decisionAdvice = if (!freeOnly && !atLimit && mode != RoutingMode.MANUAL && (useHalX || useAiSense)) {
                 decisionProviderAdapter.adviseRouting(
                     prompt = trimmed,
                     hasImageAttachment = hasAttachment,
                     useHalX = useHalX,
                     useAiSense = useAiSense
-                )
+                ) { type, failure ->
+                    advisors[type]?.let { health.observeResult(it, failure, 0, settings.privacyModeEnabled) }
+                }
             } else null
 
             val decision = modelRouter.selectModel(
@@ -788,29 +760,6 @@ class ChatViewModel @Inject constructor(
                     "No connected & enabled AI model available. Connect a provider first."
                 }
                 return@launch
-            }
-
-            val budget = settingsDataStore.budgetFlow.first()
-            if (budget.hardLimitEnabled && !decision.selectedModel.isVerifiedFree(decision.selectedProvider.type)) {
-                val nowMs = System.currentTimeMillis()
-                val dayStart = nowMs - 24L * 60L * 60L * 1000L
-                val monthStart = nowMs - 30L * 24L * 60L * 60L * 1000L
-                val dailyLimit = budget.dailyBudgetUsd
-                val monthlyLimit = budget.monthlyBudgetUsd
-                if (dailyLimit != null) {
-                    val dailySpent = analyticsDao.observeLogsSince(dayStart).first().sumOf { it.estimatedCostUsd ?: 0.0 }
-                    if (dailySpent >= dailyLimit) {
-                        errorBannerState.value = "Daily spending limit (\$$dailyLimit) reached. Switch to Free Only mode or update your budget."
-                        return@launch
-                    }
-                }
-                if (monthlyLimit != null) {
-                    val monthlySpent = analyticsDao.observeLogsSince(monthStart).first().sumOf { it.estimatedCostUsd ?: 0.0 }
-                    if (monthlySpent >= monthlyLimit) {
-                        errorBannerState.value = "Monthly spending limit (\$$monthlyLimit) reached. Switch to Free Only mode or update your budget."
-                        return@launch
-                    }
-                }
             }
 
             val now = System.currentTimeMillis()
@@ -894,7 +843,7 @@ class ChatViewModel @Inject constructor(
             }
 
             val candidates = if (decision.mode != RoutingMode.MANUAL) {
-                val maxAttempts = 1 + settings.maxAutoFallbackAttempts.coerceIn(1, 6)
+                val maxAttempts = 1 + settings.maxAutoFallbackAttempts.coerceIn(0, 6)
                 (listOf(decision.selectedModel to decision.selectedProvider) + decision.fallbackCandidates)
                     .take(maxAttempts)
             } else {
@@ -930,6 +879,17 @@ class ChatViewModel @Inject constructor(
                     }
                     val (candidateModel, candidateProvider) = candidate
                     val cred = credentialDao.getPreferredActiveCredential(candidateProvider.id)
+                    val latest = settingsDataStore.settingsFlow.first()
+                    if (latest.isOfflineMode || latest.privacyModeEnabled != settings.privacyModeEnabled) break
+                    val endpoint = health.currentEndpoint(candidateModel, cred,
+                        freeOnly || latest.freeOnly || atLimit ||
+                            analyticsRepository.reachedHardLimit(settingsDataStore.budgetFlow.first()),
+                        decision.mode != RoutingMode.MANUAL || attemptIdx > 0)
+                    if (endpoint == null || cooldownTracker.isInCooldown(candidateModel.scope)) {
+                        lastErrorMessage = "Model access changed. Refresh Providers and retry."
+                        if (attemptIdx == candidates.lastIndex) errorBannerState.value = lastErrorMessage
+                        continue
+                    }
                     val apiKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
                     if (candidateProvider.type.requiresApiKey && (cred == null || apiKey.isBlank())) {
                         lastErrorMessage = "Missing valid API key for ${candidateProvider.displayName}."
@@ -960,6 +920,8 @@ class ChatViewModel @Inject constructor(
                     requestStart = System.currentTimeMillis()
                     requestId = UUID.randomUUID().toString()
 
+                    var failure = ErrorCategory.UNKNOWN
+                    var retryMs: Long? = null
                     var attemptSuccess = false
                     var attemptFailed = false
                     var timedOut = false
@@ -987,7 +949,7 @@ class ChatViewModel @Inject constructor(
                     val completionReq = ChatCompletionRequest(
                         providerType = candidateProvider.type,
                         providerId = candidateProvider.id,
-                        baseUrl = cred?.customBaseUrl ?: candidateProvider.baseUrl,
+                        baseUrl = endpoint,
                         apiKey = apiKey,
                         modelId = candidateModel.id,
                         messages = plan?.messages ?: history,
@@ -1037,9 +999,8 @@ class ChatViewModel @Inject constructor(
                                         } else {
                                             attemptFailed = true
                                             lastErrorMessage = "No reply received from ${candidateModel.displayName}."
-                                            cooldownTracker.recordFailure(candidateProvider.id)
-                                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
-                                            analyticsRepository.recordRequest(
+                                            cooldownTracker.recordFailure(candidateModel.scope)
+                                            if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                                                 RequestLog(
                                                     requestId = requestId,
                                                     conversationId = convId,
@@ -1067,11 +1028,11 @@ class ChatViewModel @Inject constructor(
                                         inactivityJob?.cancel()
                                         attemptFailed = true
                                         lastErrorMessage = event.message
-                                        cooldownTracker.recordFailure(candidateProvider.id)
-                                        if (event.category != ErrorCategory.NETWORK_UNAVAILABLE && event.category != ErrorCategory.TIMEOUT) {
-                                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
-                                        }
-                                        analyticsRepository.recordRequest(
+                                        failure = event.category
+                                        retryMs = event.retryMs
+                                        if (event.category in listOf(ErrorCategory.SERVER_ERROR, ErrorCategory.NETWORK_UNAVAILABLE))
+                                            cooldownTracker.recordFailure(candidateModel.scope)
+                                        if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                                             RequestLog(
                                                 requestId = requestId,
                                                 conversationId = convId,
@@ -1114,11 +1075,12 @@ class ChatViewModel @Inject constructor(
                     }
 
                     if (timedOut && !attemptSuccess) {
+                        failure = ErrorCategory.TIMEOUT
                         attemptFailed = true
                         val secLabel = String.format("%.1fs", (ttftTimeoutMs ?: 3000L) / 1000.0)
                         lastErrorMessage = "${candidateModel.displayName} exceeded $secLabel TTFT timeout."
                         cooldownTracker.recordModelTimeout(candidateModel.id, candidateProvider.id)
-                        analyticsRepository.recordRequest(
+                        if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                             RequestLog(
                                 requestId = requestId,
                                 conversationId = convId,
@@ -1146,11 +1108,13 @@ class ChatViewModel @Inject constructor(
                             attemptSuccess = true
                         } else {
                             lastErrorMessage = "No reply received from ${candidateModel.displayName}."
-                            cooldownTracker.recordFailure(candidateProvider.id)
-                            modelDao.autoDisableIfNotLocked(candidateModel.id, candidateProvider.id)
+                            cooldownTracker.recordFailure(candidateModel.scope)
                         }
                     }
 
+                    health.observeResult(candidateModel, if (attemptSuccess) null else failure,
+                        System.currentTimeMillis() - requestStart,
+                        settings.privacyModeEnabled || settingsDataStore.settingsFlow.first().privacyModeEnabled, retryMs)
                     if (attemptSuccess) {
                         val event = completedEvent
                         val end = System.currentTimeMillis()
@@ -1178,7 +1142,7 @@ class ChatViewModel @Inject constructor(
                                 isEstimated = event?.inputTokens == null || event.outputTokens == null || event.isTokenUsageEstimated
                             )
                         }
-                        cooldownTracker.recordSuccess(candidateProvider.id)
+                        cooldownTracker.recordSuccess(candidateModel.scope)
                         cooldownTracker.recordModelSuccess(candidateModel.id, candidateProvider.id)
                         errorBannerState.value = null
 
@@ -1227,7 +1191,7 @@ class ChatViewModel @Inject constructor(
                             )
                         }
 
-                        analyticsRepository.recordRequest(
+                        if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                             RequestLog(
                                 requestId = requestId,
                                 conversationId = convId,
@@ -1289,7 +1253,7 @@ class ChatViewModel @Inject constructor(
                         )
                     )
                 }
-                analyticsRepository.recordRequest(
+                if (!settings.privacyModeEnabled) analyticsRepository.recordRequest(
                     RequestLog(
                         requestId = requestId,
                         conversationId = convId,

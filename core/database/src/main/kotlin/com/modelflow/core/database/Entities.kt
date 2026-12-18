@@ -193,3 +193,19 @@ data class PromptTemplateEntity(
     val isFavorite: Boolean,
     val createdAt: Long
 )
+
+// Contains opaque account scopes and outcome statistics only. No prompts, keys or provider errors.
+@Entity(tableName = "model_health", primaryKeys = ["scope", "modelId", "operation"])
+data class ModelHealthEntity(
+    val scope: String,
+    val modelId: String,
+    val operation: String,
+    val state: String = "UNVERIFIED",
+    val observedAt: Long = 0,
+    val validUntil: Long = 0,
+    val zeroCostUntil: Long = 0,
+    val successes: Int = 0,
+    val attempts: Int = 0,
+    val latencyMs: Long = 0,
+    val lastSuccessAt: Long? = null
+)

@@ -14,8 +14,8 @@ android {
         applicationId = "com.androllm.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 10201
-        versionName = providers.gradleProperty("appVersionName").orNull ?: "1.2.1"
+        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 10202
+        versionName = providers.gradleProperty("appVersionName").orNull ?: "1.2.2"
     }
 
     buildTypes {

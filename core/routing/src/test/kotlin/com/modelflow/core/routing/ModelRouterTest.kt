@@ -116,7 +116,8 @@ class ModelRouterTest {
             ModelInfo(
                 id = "kilo-auto/free",
                 providerId = "kilo_gateway",
-                displayName = "Kilo Auto Free"
+                displayName = "Kilo Auto Free",
+                zeroCostUntil = System.currentTimeMillis() + 60_000
             )
         )
         val decision = router.selectModel(
@@ -166,5 +167,20 @@ class ModelRouterTest {
 
         cooldownTracker.recordModelSuccess("llama-3.1-8b-instant", "groq")
         assertEquals(0.0, cooldownTracker.timeoutPenalty("llama-3.1-8b-instant", "groq"), 0.001)
+    }
+
+    @Test fun readyWinsBeforeScoresAndUnverifiedCanBootstrap() {
+        val known = models.first().copy(readiness = com.modelflow.core.model.Readiness.READY)
+        val unknown = models.last()
+        fun select(candidates: List<ModelInfo>) = router.selectModel(
+            "hi", RoutingMode.ECONOMICAL, candidates, providers, emptyMap())
+        assertEquals(known.id, select(listOf(unknown, known))?.selectedModel?.id)
+        assertEquals(unknown.id, select(listOf(unknown))?.selectedModel?.id)
+        for (state in com.modelflow.core.model.Readiness.entries.filterNot { it.canTry }) {
+            val decision = select(listOf(unknown, known.copy(readiness = state)))
+            assertEquals(unknown.id, decision?.selectedModel?.id)
+            assertTrue(decision!!.fallbackCandidates.isEmpty())
+        }
+        org.junit.Assert.assertNull(select(listOf(unknown.copy(isExcludedFromAuto = true))))
     }
 }

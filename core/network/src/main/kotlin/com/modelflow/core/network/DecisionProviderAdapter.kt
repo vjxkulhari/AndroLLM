@@ -56,7 +56,8 @@ class DecisionProviderAdapter @Inject constructor(
         prompt: String,
         hasImageAttachment: Boolean,
         useHalX: Boolean,
-        useAiSense: Boolean
+        useAiSense: Boolean,
+        onResult: suspend (ProviderType, ErrorCategory?) -> Unit = { _, _ -> }
     ): DecisionAdvice? {
         if (hasImageAttachment || (!useHalX && !useAiSense)) return null
         val trimmed = prompt.trim()
@@ -67,6 +68,13 @@ class DecisionProviderAdapter @Inject constructor(
             return null
         }
 
+        suspend fun Result<DecisionAdvice>.report(type: ProviderType): DecisionAdvice? {
+            val failure = exceptionOrNull()
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            onResult(type, if (failure == null) null else (failure as? ApiHttpException)?.category
+                ?: ErrorCategory.NETWORK_UNAVAILABLE)
+            return getOrNull()
+        }
         return withTimeoutOrNull(300L) {
             withContext(Dispatchers.IO) {
                 coroutineScope {
@@ -82,6 +90,7 @@ class DecisionProviderAdapter @Inject constructor(
                                 val ans = json.parseToJsonElement(raw).jsonObject["answers"]
                                     ?.jsonObject?.get("decision")?.jsonObject
                                 val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                require(choice.isNotBlank())
                                 val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
                                 val category = when (choice.lowercase()) {
                                     "coding" -> TaskCategory.CODING
@@ -97,7 +106,7 @@ class DecisionProviderAdapter @Inject constructor(
                                     category = category,
                                     summary = "HAL-X: ${category.displayName}$pct"
                                 )
-                            }.getOrNull()
+                            }.report(ProviderType.HAL_X)
                         }
                     } else null
 
@@ -111,6 +120,7 @@ class DecisionProviderAdapter @Inject constructor(
                                 val ans = json.parseToJsonElement(raw).jsonObject["answers"]
                                     ?.jsonObject?.get("decision")?.jsonObject
                                 val choice = ans?.get("choice")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                require(choice.isNotBlank())
                                 val confidence = ans?.get("confidence")?.jsonPrimitive?.doubleOrNull
                                 val category = when (choice.lowercase()) {
                                     "coding" -> TaskCategory.CODING
@@ -122,7 +132,7 @@ class DecisionProviderAdapter @Inject constructor(
                                     category = category,
                                     summary = "AI SENSE: ${category.displayName}$pct"
                                 )
-                            }.getOrNull()
+                            }.report(ProviderType.AI_SENSE)
                         }
                     } else null
 
@@ -148,22 +158,15 @@ class DecisionProviderAdapter @Inject constructor(
     ): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             val providerType = ProviderType.fromId(providerId)
-            val cleanBase = baseUrl.ifBlank { providerType.defaultBaseUrl }.trimEnd('/')
             when (providerType) {
                 ProviderType.HAL_X -> {
-                    val body = executeHalX(
-                        endpoint = "$cleanBase/decide",
-                        apiKey = apiKey,
-                        text = "Connectivity check",
-                        options = listOf("ok", "error")
-                    )
-                    json.parseToJsonElement(body).jsonObject
                     listOf(
                         ModelInfo(
                             id = "thx-01",
                             providerId = providerId,
                             displayName = "HAL-X THX-01 (Decision)",
-                            capabilities = setOf(ModelCapability.CHAT, ModelCapability.REASONING),
+                            capabilities = setOf(ModelCapability.DECISION),
+                            operation = ModelCapability.DECISION,
                             contextWindow = 8192,
                             maxOutputTokens = 1024,
                             inputPricePerMillionUsd = 0.0,
@@ -173,17 +176,13 @@ class DecisionProviderAdapter @Inject constructor(
                     )
                 }
                 ProviderType.AI_SENSE -> {
-                    val body = executeAiSense(
-                        endpoint = "$cleanBase/decide",
-                        promptText = "Connectivity check"
-                    )
-                    json.parseToJsonElement(body).jsonObject
                     listOf(
                         ModelInfo(
                             id = "aisense-decide",
                             providerId = providerId,
                             displayName = "AI SENSE (Decision Engine)",
-                            capabilities = setOf(ModelCapability.CHAT, ModelCapability.REASONING),
+                            capabilities = setOf(ModelCapability.DECISION),
+                            operation = ModelCapability.DECISION,
                             contextWindow = 8192,
                             maxOutputTokens = 1024,
                             inputPricePerMillionUsd = 0.0,
@@ -241,8 +240,9 @@ class DecisionProviderAdapter @Inject constructor(
             onFailure = { err ->
                 emit(
                     StreamEvent.Error(
-                        category = ErrorCategory.SERVER_ERROR,
-                        message = err.message ?: "${request.providerType.displayName} request failed."
+                        category = (err as? ApiHttpException)?.category ?: ErrorCategory.SERVER_ERROR,
+                        message = "Decision request failed.",
+                        retryMs = (err as? ApiHttpException)?.retryMs
                     )
                 )
             }
@@ -284,7 +284,7 @@ class DecisionProviderAdapter @Inject constructor(
         okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                error("HAL-X decision failed (${resp.code}): ${body.take(200)}")
+                throw ApiHttpException(resp.code, resp.providerError(), resp.retryDelayMs())
             }
             return body
         }
@@ -348,7 +348,7 @@ class DecisionProviderAdapter @Inject constructor(
         okHttpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                error("AI SENSE decision failed (${resp.code}): ${body.take(200)}")
+                throw ApiHttpException(resp.code, resp.providerError(), resp.retryDelayMs())
             }
             return body
         }
