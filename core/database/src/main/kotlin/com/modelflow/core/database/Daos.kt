@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
+import com.modelflow.core.model.ProviderModelAllowlist
+import com.modelflow.core.model.ProviderType
 
 @Dao
 interface ProviderDao {
@@ -26,33 +28,6 @@ interface ProviderDao {
 
     @Query("UPDATE providers SET isEnabled = :enabled WHERE id = :id")
     suspend fun setProviderEnabled(id: String, enabled: Boolean)
-
-    @Query("SELECT * FROM api_credential_metadata WHERE providerId = :id AND isEnabled = 1 ORDER BY isPreferred DESC, createdAt DESC LIMIT 1")
-    suspend fun activeKeyForSwitch(id: String): ApiCredentialMetadataEntity?
-
-    @Query("UPDATE providers SET isEnabled = 0, connectionStatus = 'DISCONNECTED', lastSuccessfulRequestAt = NULL WHERE id = :id")
-    suspend fun markProviderOff(id: String)
-
-    // Ignore failures from a previous credential or endpoint.
-    @Transaction
-    suspend fun switchOffIfCurrent(id: String, scope: String) {
-        val provider = getProvider(id)?.takeIf { it.isEnabled } ?: return
-        val key = activeKeyForSwitch(id)
-        if (accountScope(id, key?.id, provider.effectiveEndpoint(key)) == scope) markProviderOff(id)
-    }
-
-    @Query("UPDATE model_health SET state = 'UNVERIFIED', validUntil = 0 WHERE scope = :scope AND state = 'DENIED' " +
-        "AND observedAt = (SELECT observedAt FROM model_health WHERE scope = :scope AND modelId = '' AND operation = '*' AND state = 'DENIED')")
-    suspend fun resetAccountDenial(scope: String)
-
-    @Transaction
-    suspend fun retryProvider(id: String) {
-        val provider = getProvider(id) ?: return
-        val key = activeKeyForSwitch(id)
-        val scope = runCatching { accountScope(id, key?.id, provider.effectiveEndpoint(key)) }.getOrNull()
-        if (scope != null) resetAccountDenial(scope)
-        setProviderEnabled(id, true)
-    }
 
     @Query("UPDATE providers SET connectionStatus = :status, availableModelsCount = :modelsCount, lastSuccessfulRequestAt = :lastSuccess WHERE id = :id")
     suspend fun updateConnectionStatus(id: String, status: String, modelsCount: Int, lastSuccess: Long?)
@@ -119,11 +94,14 @@ interface ModelDao {
 
     @Transaction
     suspend fun replaceModelsForProvider(providerId: String, newModels: List<ModelEntity>) {
-        val existingById = getModelsForProvider(providerId).associateBy { it.id }
+        val type = ProviderType.fromId(providerId)
+        // Prefer the last active spelling over a retired alias when a backend changes IDs.
+        val existingById = getModelsForProvider(providerId).sortedBy { it.isAvailable }
+            .associateBy { ProviderModelAllowlist.identity(type, it.id) }
         // A refresh can hide a model, but must not erase user settings or prior history.
         markCatalogUnavailable(providerId)
         val merged = newModels.map { m ->
-            val prev = existingById[m.id]
+            val prev = existingById[ProviderModelAllowlist.identity(type, m.id)]
             if (prev != null) {
                 m.copy(
                     isEnabled = prev.isEnabled,
@@ -275,8 +253,6 @@ interface AnalyticsDao {
     @Query("SELECT * FROM model_health WHERE scope = :scope")
     suspend fun scopedHealth(scope: String): List<ModelHealthEntity>
 
-    @Query("SELECT * FROM model_health WHERE scope = :scope AND modelId = '' AND operation = 'SYNC'")
-    suspend fun syncMarker(scope: String): ModelHealthEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHealth(records: List<ModelHealthEntity>)

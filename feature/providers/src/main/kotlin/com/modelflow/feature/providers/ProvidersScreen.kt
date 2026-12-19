@@ -197,7 +197,7 @@ fun ProvidersScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text("Free Only", style = MaterialTheme.typography.titleSmall, color = palette.primaryText)
-                                Text("Use only verified zero-cost online models.",
+                                Text("Restrict requests to zero-cost models.",
                                     style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
                             }
                             Switch(checked = state.freeOnly, onCheckedChange = viewModel::setFreeOnly)
@@ -322,9 +322,9 @@ fun ProvidersScreen(
                                         ConnectionStatus.TESTING -> palette.accent
                                         ConnectionStatus.DISCONNECTED -> palette.secondaryText
                                     }
-                                    val modelsSummary = "${providerModels.size} ready · ${providerModels.count { it.verifiedByUse }} verified"
+                                    val modelsSummary = if (state.freeOnly) "${providerModels.size} configured models" else "${providerModels.size} models"
                                     Text(
-                                        text = if (!provider.isEnabled) "Off" else if (providerModels.isEmpty()) "On" else "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • $modelsSummary",
+                                        text = if (!provider.isEnabled) "Off · $modelsSummary" else if (providerModels.isEmpty()) "On" else "${provider.connectionStatus.name.lowercase().replaceFirstChar { it.uppercase() }} • $modelsSummary",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (provider.isEnabled) statusColor else palette.secondaryText
                                     )
@@ -461,10 +461,10 @@ fun ProvidersScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.primaryText
                                         )
-                                        val modelsSummary = "${providerModels.size} ready · ${providerModels.count { it.verifiedByUse }} verified"
+                                        val modelsSummary = if (state.freeOnly) "${providerModels.size} configured models" else "${providerModels.size} models"
                                         val statusText = when {
                                             isTesting -> "Syncing..."
-                                            !provider.isEnabled -> "Off"
+                                            !provider.isEnabled -> "Off · $modelsSummary"
                                             providerModels.isEmpty() -> "On"
                                             provider.connectionStatus == ConnectionStatus.ERROR ->
                                                 "Error • $modelsSummary"
@@ -553,7 +553,8 @@ fun ProvidersScreen(
                                                     color = palette.primaryText
                                                 )
                                                 Text(
-                                                    text = if (provider.isEnabled) "On • Routing advice" else "Off",
+                                                    text = (if (provider.isEnabled) "On • Routing advice" else "Off") +
+                                                        " · " + state.modelsByProvider[provider.id].orEmpty().size + " configured models",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = if (provider.isEnabled) ModelFlowColors.Success else palette.secondaryText
                                                 )
@@ -577,7 +578,6 @@ fun ProvidersScreen(
                                             )
                                         }
                                     }
-                                    OnlineModels(provider.id, provider.isEnabled, state, viewModel)
                                 }
                             }
                         }
@@ -1322,7 +1322,7 @@ private fun FetchModelsPreviewSection(
         }
 
         if (previewFetch.models.isNotEmpty()) {
-            Text("Catalog found. Access is verified separately after saving.",
+            Text("Catalog found.",
                 style = MaterialTheme.typography.bodySmall, color = palette.secondaryText)
         }
     }
@@ -1330,24 +1330,26 @@ private fun FetchModelsPreviewSection(
 
 @Composable
 private fun OnlineModels(providerId: String, enabled: Boolean, state: ProvidersUiState, vm: ProvidersViewModel) {
-    if (!enabled) return
     val palette = LocalLiquidGlassPalette.current
-    val ready = state.modelsByProvider[providerId].orEmpty()
-    val disabled = state.disabledModels[providerId].orEmpty()
-    var expanded by remember(providerId) { mutableStateOf(false) }
+    val entries = state.modelsByProvider[providerId].orEmpty()
+    val expandable = entries.isNotEmpty()
+    if (!enabled && !expandable) return
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(providerId) { mutableStateOf(false) }
     val syncing = state.testingProviderId == providerId || state.isTestingAll
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val summary = when {
                 syncing -> "Refreshing…"
-                ready.isEmpty() -> "Refresh"
-                else -> ready.size.toString() + " ready"
+                !expandable -> "Refresh"
+                else -> if (expanded) "Hide controls" else "Manage models"
             }
-            Row(Modifier.weight(1f).clickable(enabled = enabled) { expanded = !expanded },
+            Row(Modifier.weight(1f).clickable(enabled = !syncing || expandable) {
+                if (expandable) expanded = !expanded else vm.testAndDiscoverModels(providerId)
+            },
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("ONLINE · $summary", style = MaterialTheme.typography.labelMedium,
+                Text(if (enabled) "ONLINE · $summary" else summary, style = MaterialTheme.typography.labelMedium,
                     color = palette.accent, modifier = Modifier.weight(1f))
-                if (ready.isNotEmpty() || disabled.isNotEmpty()) {
+                if (expandable) {
                     Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         "Toggle online models", tint = palette.accent, modifier = Modifier.size(18.dp))
                 }
@@ -1363,15 +1365,20 @@ private fun OnlineModels(providerId: String, enabled: Boolean, state: ProvidersU
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, style = MaterialTheme.typography.bodySmall, color = palette.primaryText,
                         modifier = Modifier.weight(1f).padding(end = 8.dp))
-                    Switch(checked = model.isEnabled, onCheckedChange = {
+                    Switch(enabled = enabled, checked = model.isEnabled, onCheckedChange = {
                         vm.toggleModelEnabled(model.id, providerId, it)
                     })
                 }
             }
-            ready.forEach { option(it, it.displayName + " · " + it.operation.label() + "\n" + it.availabilityLabel()) }
-            if (disabled.isNotEmpty()) {
-                Text("Disabled in settings", style = MaterialTheme.typography.labelMedium, color = palette.secondaryText)
-                disabled.forEach { option(it, it.displayName) }
+            entries.forEach { entry ->
+                val model = entry.metadata
+                if (model == null) {
+                    Text(entry.name, style = MaterialTheme.typography.bodySmall,
+                        color = palette.primaryText, modifier = Modifier.padding(vertical = 8.dp))
+                } else {
+                    val suffix = if (model.isAvailable) model.operation.label() else "Configured"
+                    option(model, entry.name + " · " + suffix)
+                }
             }
         }
     }
@@ -1441,7 +1448,6 @@ private fun TestReportDialog(
                 }
 
                 report.items.forEach { item ->
-                    var expandAllModels by remember(item.providerId) { mutableStateOf(false) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1500,31 +1506,20 @@ private fun TestReportDialog(
                             )
                         }
 
-                        if (item.workingModels.isNotEmpty()) {
+                        if (item.configuredModels.isNotEmpty()) {
                             Text(
-                                text = "Ready models (${item.workingModels.size}):",
+                                text = "Configured models (${item.configuredModels.size}):",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = ModelFlowColors.Success
                             )
-                            val limit = if (expandAllModels) item.workingModels.size else 10
-                            val shown = item.workingModels.take(limit)
-                            shown.forEach { modelName ->
+                            item.configuredModels.forEach { modelName ->
                                 Text(
-                                    text = "✓ $modelName",
+                                    text = modelName,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = palette.primaryText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (item.workingModels.size > 10) {
-                                Text(
-                                    text = if (expandAllModels) "Show less" else "+${item.workingModels.size - 10} more models",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.accent,
-                                    modifier = Modifier.clickable { expandAllModels = !expandAllModels }
                                 )
                             }
                         }

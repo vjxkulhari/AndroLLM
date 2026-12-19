@@ -34,9 +34,9 @@ class ModelRouterTest {
             outputPricePerMillionUsd = 10.0
         ),
         ModelInfo(
-            id = "llama-3.1-8b-instant",
+            id = "openai/gpt-oss-20b",
             providerId = "groq",
-            displayName = "Llama 3.1 8B",
+            displayName = "Llama 3.3 70B",
             capabilities = setOf(ModelCapability.CHAT),
             inputPricePerMillionUsd = 0.05,
             outputPricePerMillionUsd = 0.08
@@ -59,14 +59,14 @@ class ModelRouterTest {
             performanceMap = emptyMap()
         )
         assertNotNull(decision)
-        assertEquals("llama-3.1-8b-instant", decision!!.selectedModel.id)
+        assertEquals("openai/gpt-oss-20b", decision!!.selectedModel.id)
     }
 
     @Test
     fun `fastest mode selects lowest latency model from performance history`() {
         val perf = mapOf(
             ("gpt-4o" to "openai") to ModelPerformanceEntity("gpt-4o", "openai", 10, 10, 1800.0, 400.0, 50.0, 0L),
-            ("llama-3.1-8b-instant" to "groq") to ModelPerformanceEntity("llama-3.1-8b-instant", "groq", 10, 10, 450.0, 120.0, 180.0, 0L)
+            ("openai/gpt-oss-20b" to "groq") to ModelPerformanceEntity("openai/gpt-oss-20b", "groq", 10, 10, 450.0, 120.0, 180.0, 0L)
         )
         val decision = router.selectModel(
             prompt = "Quick question",
@@ -76,7 +76,7 @@ class ModelRouterTest {
             performanceMap = perf
         )
         assertNotNull(decision)
-        assertEquals("llama-3.1-8b-instant", decision!!.selectedModel.id)
+        assertEquals("openai/gpt-oss-20b", decision!!.selectedModel.id)
     }
 
     @Test

@@ -10,7 +10,7 @@ import com.modelflow.core.database.ChatDao
 import com.modelflow.core.database.ConversationEntity
 import com.modelflow.core.database.MessageEntity
 import com.modelflow.core.database.ModelHealth
-import com.modelflow.core.database.onlineReady
+import com.modelflow.core.database.catalogModels
 import com.modelflow.core.model.ErrorCategory
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.model.ChatConversation
@@ -119,7 +119,7 @@ class HomeViewModel @Inject constructor(
 
     private val activeCatalogFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, settings ->
         models.filter { it.operation == ModelCapability.CHAT }
-            .onlineReady(settings.freeOnly)
+            .catalogModels(settings.freeOnly)
     }
 
     val uiState: StateFlow<HomePlaygroundUiState> = combine(

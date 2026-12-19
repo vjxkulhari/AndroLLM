@@ -14,7 +14,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderStartupTest {
-    @Test fun warmCatalogSkipsNetworkAndManualRefreshHonorsPrivacy() = runTest {
+    @Test fun unusedCatalogModelsAreVisibleAndRefreshHonorsPrivacy() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {
             val type = ProviderType.AI_HORDE
@@ -30,30 +30,55 @@ class ProviderStartupTest {
             coEvery { keys.getPreferredActiveCredential(any()) } returns null
             val scope = accountScope(type.id, null, type.defaultBaseUrl)
             val health = mockk<ModelHealth>(relaxed = true)
-            coEvery { health.cachedRefreshAt(scope, now, any()) } returns now + 600_000
-            val model = ModelInfo("worker", type.id, "Worker", readiness = Readiness.READY, scope = scope)
-            every { health.catalog } returns flowOf(listOf(model))
-            val settings = MutableStateFlow(AppSettings(providersInitialized = true))
+            val model = ModelInfo("koboldcpp/L3-8B-Stheno-v3.2", type.id, "Worker", readiness = Readiness.READY, scope = scope)
+            val catalog = MutableStateFlow(listOf(model.copy(readiness = Readiness.UNVERIFIED)))
+            every { health.catalog } returns catalog
+            val settings = MutableStateFlow(AppSettings(providersInitialized = true, freeOnlyEnabled = true))
             val prefs = mockk<SettingsDataStore>()
             every { prefs.settingsFlow } returns settings
             val registry = mockk<ProviderAdapterRegistry>()
             val adapter = mockk<AiProviderAdapter>()
             every { registry.adapterFor(type) } returns adapter
             coEvery { adapter.discoverModels(type.id, type.defaultBaseUrl, "") } returns Result.success(listOf(model))
-            val vm = ProvidersViewModel(sources, keys, mockk(relaxed = true), health, mockk(),
+            fun newViewModel() = ProvidersViewModel(sources, keys, mockk(relaxed = true), health, mockk(),
                 mockk(), registry, mockk(), prefs)
+            val vm = newViewModel()
             try {
                 vm.viewModelScope.launch { vm.uiState.collect() }
-                assertEquals(model, vm.uiState.value.modelsByProvider[type.id]?.single())
-                coVerify { health.cachedRefreshAt(scope, now, any()) }
+                assertEquals(10, vm.uiState.value.modelsByProvider[type.id]?.size)
+                catalog.value = listOf(model)
+                assertEquals(listOf(model), vm.uiState.value.modelsByProvider[type.id]?.mapNotNull { it.metadata })
+                settings.value = settings.value.copy(freeOnlyEnabled = false)
+                assertEquals(1, vm.uiState.value.modelsByProvider[type.id]?.size)
+                settings.value = settings.value.copy(freeOnlyEnabled = true)
+                assertEquals(10, vm.uiState.value.modelsByProvider[type.id]?.size)
+                catalog.value = emptyList()
+                assertEquals(10, vm.uiState.value.modelsByProvider[type.id]?.size)
+                catalog.value = listOf(model.copy(readiness = Readiness.RATE_LIMITED))
+                assertEquals(10, vm.uiState.value.modelsByProvider[type.id]?.size)
+                catalog.value = listOf(model)
                 settings.value = settings.value.copy(privacyModeEnabled = true)
                 vm.testAndDiscoverModels(type.id)
-                coVerify(exactly = 0) { adapter.discoverModels(any(), any(), any()) }
+                coVerify(exactly = 1) { adapter.discoverModels(any(), any(), any()) }
                 settings.value = settings.value.copy(privacyModeEnabled = false)
                 vm.testAndDiscoverModels(type.id)
-                coVerify(exactly = 1) { adapter.discoverModels(any(), any(), any()) }
-                coVerify { health.rememberSync(scope, any(), any()) }
+                coVerify(exactly = 2) { adapter.discoverModels(any(), any(), any()) }
+                coEvery { adapter.discoverModels(any(), any(), any()) } returns Result.failure(java.io.IOException())
+                vm.testAndDiscoverModels(type.id)
+                assertEquals(10, vm.uiState.value.modelsByProvider[type.id]?.size)
                 assertNull(vm.uiState.value.testingProviderId)
+                catalog.value = emptyList()
+                coEvery { adapter.discoverModels(any(), any(), any()) } returns Result.success(emptyList())
+                vm.testAndDiscoverModels(type.id)
+                val restarted = newViewModel()
+                try {
+                    restarted.viewModelScope.launch { restarted.uiState.collect() }
+                    val cards = restarted.uiState.value.modelsByProvider.getValue(type.id)
+                    assertEquals(10, cards.size)
+                    assertTrue(cards.all { it.metadata == null })
+                } finally {
+                    restarted.viewModelScope.cancel()
+                }
             } finally {
                 vm.viewModelScope.cancel()
             }
@@ -91,10 +116,7 @@ class ProviderStartupTest {
             try {
                 vm.viewModelScope.launch { vm.uiState.collect() }
                 assertTrue(waiting.isCompleted)
-                val loop = vm.viewModelScope.launch { vm.maintainCatalog() }
-                advanceTimeBy(125_000)
                 coVerify(exactly = 1) { adapter.discoverModels(any(), any(), any()) }
-                loop.cancel()
                 assertEquals(ProviderInitState.Ready, vm.uiState.value.initState)
                 assertTrue(vm.consumeFirstLaunch())
                 assertFalse(vm.consumeFirstLaunch())

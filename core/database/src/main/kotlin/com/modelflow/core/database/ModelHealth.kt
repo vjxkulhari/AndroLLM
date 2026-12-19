@@ -75,14 +75,6 @@ fun ModelHealthEntity.outcome(
         })
 }
 
-// A single unaffordable model does not imply an exhausted account.
-internal fun shouldSwitchOff(providerId: String, failure: ErrorCategory?, accountRequest: Boolean): Boolean {
-    val type = ProviderType.fromId(providerId)
-    return failure == ErrorCategory.INVALID_API_KEY ||
-        (accountRequest && failure == ErrorCategory.INSUFFICIENT_CREDITS &&
-            type.requiresApiKey && type != ProviderType.OPENROUTER && type != ProviderType.CUSTOM)
-}
-
 class AccountHealth(val scope: String, records: List<ModelHealthEntity>) {
     private val entries = records.filter { it.scope == scope }.associateBy { it.modelId to it.operation }
     fun entry(id: String, op: ModelCapability) =
@@ -90,7 +82,6 @@ class AccountHealth(val scope: String, records: List<ModelHealthEntity>) {
 
     fun status(id: String, op: ModelCapability, now: Long,
                free: Boolean = entry(id, op).zeroCostUntil > now): Readiness {
-        if (!free && entries["" to "BUDGET"]?.status(now) == Readiness.DENIED) return Readiness.DENIED
         val account = entries["" to "*"]
         val model = entry(id, op)
         if (account != null) {
@@ -120,11 +111,7 @@ class AccountHealth(val scope: String, records: List<ModelHealthEntity>) {
                 row?.outputPricePerMillionUsd, enabled, row?.isFavorite == true,
                 row?.isExcludedFromAuto == true, row?.isDefault == true,
                 row?.averageLatencyMs, row?.usageCount ?: 0, available, readiness,
-                if (now >= item.observedAt && now < item.zeroCostUntil) item.zeroCostUntil else 0, scope, op,
-                readiness == Readiness.READY && item.recentSuccess(now) &&
-                    (item.lastSuccessAt ?: 0) > (entries["" to "*"]?.takeIf {
-                        it.state == Readiness.DENIED.name
-                    }?.observedAt ?: 0))
+                if (now >= item.observedAt && now < item.zeroCostUntil) item.zeroCostUntil else 0, scope, op)
         }
         val decision = ProviderType.fromId(provider.type) in setOf(ProviderType.HAL_X, ProviderType.AI_SENSE)
         for (row in rows) {
@@ -144,9 +131,13 @@ class AccountHealth(val scope: String, records: List<ModelHealthEntity>) {
     }
 }
 
-fun List<ModelInfo>.onlineReady(freeOnly: Boolean) = filter {
-    it.readiness == Readiness.READY && it.isEnabled && it.isAvailable &&
-        (!freeOnly || it.isVerifiedFree(ProviderType.fromId(it.providerId)))
+fun List<ModelInfo>.catalogModels(freeOnly: Boolean) = filter {
+    val providerType = ProviderType.fromId(it.providerId)
+    it.isEnabled && it.isAvailable && it.readiness != Readiness.UNSUPPORTED &&
+        (!freeOnly || (
+            com.modelflow.core.model.ProviderModelAllowlist.isAllowed(providerType, it.id, modelInfo = it) &&
+                it.isVerifiedFree(providerType)
+            ))
 }
 
 @Singleton
@@ -180,30 +171,12 @@ class ModelHealth @Inject constructor(
         }
     }.distinctUntilChanged()
 
-    // The provider's shared model rows may have been replaced by another credential.
-    // Reuse a sync only when both scope and the provider's last sync timestamp match.
-    suspend fun rememberSync(scope: String, timestamp: Long, refreshAt: Long) {
-        dao.upsertHealth(listOf(ModelHealthEntity(scope, "", "SYNC",
-            observedAt = timestamp, validUntil = refreshAt)))
-    }
-
-    suspend fun cachedRefreshAt(scope: String, timestamp: Long, now: Long): Long? =
-        dao.syncMarker(scope)?.takeIf {
-            it.observedAt == timestamp && now in timestamp until it.validUntil
-        }?.validUntil
-
-    suspend fun updateBudget(scope: String, available: Boolean) = mutex.withLock {
-        val now = System.currentTimeMillis()
-        dao.upsertHealth(listOf(ModelHealthEntity(scope, "", "BUDGET",
-            if (available) Readiness.UNVERIFIED.name else Readiness.DENIED.name,
-            now, now + CATALOG_TTL)))
-    }
-
     suspend fun snapshot(scope: String) = AccountHealth(scope, dao.scopedHealth(scope))
 
     suspend fun currentEndpoint(model: ModelInfo, key: ApiCredentialMetadataEntity?,
                                 freeOnly: Boolean, automatic: Boolean): String? {
         val provider = providers.getProvider(model.providerId)?.takeIf { it.isEnabled } ?: return null
+        if (freeOnly && !com.modelflow.core.model.ProviderModelAllowlist.isAllowed(ProviderType.fromId(provider.type), model.id, modelInfo = model)) return null
         val base = provider.effectiveEndpoint(key)
         val scope = runCatching { accountScope(provider.id, key?.id, base) }.getOrNull() ?: return null
         if (scope != model.scope) return null
@@ -240,7 +213,6 @@ class ModelHealth @Inject constructor(
             changes += updated.copy(modelId = "", operation = "*", zeroCostUntil = 0)
         }
         dao.upsertHealth(changes)
-        if (shouldSwitchOff(providerId, failure, id.isEmpty())) providers.switchOffIfCurrent(providerId, scope)
     }
 
     // Ordinary catalog membership never extends a previous success or clears a denial.

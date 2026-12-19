@@ -1,7 +1,6 @@
 package com.androllm.app
 
 import android.os.Bundle
-import androidx.lifecycle.repeatOnLifecycle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -132,13 +131,6 @@ class MainActivity : ComponentActivity() {
                 val drawerState = androidx.compose.material3.rememberDrawerState(initialValue = androidx.compose.material3.DrawerValue.Closed)
                 val providersVm: com.modelflow.feature.providers.ProvidersViewModel =
                     androidx.hilt.navigation.compose.hiltViewModel()
-                LaunchedEffect(providersVm, settings.isOfflineMode, settings.privacyModeEnabled) {
-                    if (!settings.isOfflineMode && !settings.privacyModeEnabled) {
-                        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                            providersVm.maintainCatalog()
-                        }
-                    }
-                }
                 val chatViewModel: com.modelflow.feature.chat.ChatViewModel = androidx.hilt.navigation.compose.hiltViewModel()
                 val chatState by chatViewModel.uiState.collectAsStateWithLifecycle()
                 val palette = com.modelflow.core.designsystem.theme.LocalLiquidGlassPalette.current

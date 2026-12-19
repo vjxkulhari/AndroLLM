@@ -47,7 +47,7 @@ class SmartAutoSwitchingTest {
     private val providers = listOf(
         ProviderInfo("p1", ProviderType.GROQ, "Groq", "https://api.groq.com/openai/v1/", true, ConnectionStatus.CONNECTED, 1),
         ProviderInfo("p2", ProviderType.OPENAI, "OpenAI", "https://api.openai.com/v1/", true, ConnectionStatus.CONNECTED, 1),
-        ProviderInfo("p3", ProviderType.KILO_GATEWAY, "Kilo", "https://ai-gateway.kilo.ai/api/v1/", true, ConnectionStatus.CONNECTED, 1)
+        ProviderInfo("p3", ProviderType.FREEMODEL, "FreeModel", "https://api.freemodel.ai/v1/", true, ConnectionStatus.CONNECTED, 1)
     )
 
     private val models = listOf(

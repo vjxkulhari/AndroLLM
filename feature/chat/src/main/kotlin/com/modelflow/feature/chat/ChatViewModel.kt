@@ -10,7 +10,7 @@ import com.modelflow.core.database.ChatDao
 import com.modelflow.core.database.ConversationEntity
 import com.modelflow.core.database.MessageEntity
 import com.modelflow.core.database.ModelHealth
-import com.modelflow.core.database.onlineReady
+import com.modelflow.core.database.catalogModels
 import com.modelflow.core.database.ProviderDao
 import com.modelflow.core.locallm.CompatibilityStatus
 import com.modelflow.core.locallm.DeviceCompatibilityChecker
@@ -213,7 +213,7 @@ class ChatViewModel @Inject constructor(
 
     private val activeCatalogFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, settings ->
         models.filter { it.operation == ModelCapability.CHAT }
-            .onlineReady(settings.freeOnly)
+            .catalogModels(settings.freeOnly)
     }
 
     val uiState: StateFlow<ChatUiState> = combine(
@@ -251,7 +251,7 @@ class ChatViewModel @Inject constructor(
         val error = values[9] as String?
         val offline = values[10] as OfflineUiSnapshot
 
-        val models = ready.onlineReady(mode == RoutingMode.FREE_ONLY)
+        val models = ready.catalogModels(mode == RoutingMode.FREE_ONLY)
 
         val selectedModel = overridePair?.let { (mId, pId) ->
             models.find { it.id == mId && it.providerId == pId }

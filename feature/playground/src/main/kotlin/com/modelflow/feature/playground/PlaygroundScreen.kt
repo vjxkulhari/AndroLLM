@@ -42,7 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.modelflow.core.database.ApiCredentialDao
 import com.modelflow.core.database.ModelHealth
-import com.modelflow.core.database.onlineReady
+import com.modelflow.core.database.catalogModels
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.ErrorCategory
@@ -126,7 +126,7 @@ class PlaygroundViewModel @Inject constructor(
 
     private val activeModelsFlow = combine(health.catalog, settingsDataStore.settingsFlow) { models, prefs ->
         models.filter { it.operation == ModelCapability.CHAT }
-            .onlineReady(prefs.freeOnly)
+            .catalogModels(prefs.freeOnly)
     }
 
     val uiState: StateFlow<PlaygroundUiState> = combine(
@@ -331,7 +331,7 @@ fun PlaygroundScreen(
 
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.models.isEmpty()) item { Text("No ready online models yet") }
+                    if (state.models.isEmpty()) item { Text("Refresh Providers to load models.") }
             items(state.models, key = { "${it.providerId}_${it.id}" }) { model ->
                         val selected = (model.id to model.providerId) in state.selectedKeys
                         LiquidGlassChip(

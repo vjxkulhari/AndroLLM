@@ -37,7 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.modelflow.core.database.ModelDao
 import com.modelflow.core.database.ModelHealth
-import com.modelflow.core.database.onlineReady
+import com.modelflow.core.database.catalogModels
 import com.modelflow.core.model.ModelInfo
 import com.modelflow.core.security.SettingsDataStore
 import kotlinx.coroutines.flow.combine
@@ -56,7 +56,7 @@ class ModelsViewModel @Inject constructor(
     private val modelDao: ModelDao, health: ModelHealth, settings: SettingsDataStore
 ) : ViewModel() {
     val models: StateFlow<List<ModelInfo>> = combine(health.catalog, settings.settingsFlow) { models, prefs ->
-        models.onlineReady(prefs.freeOnly)
+        models.catalogModels(prefs.freeOnly)
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -98,7 +98,7 @@ fun ModelsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Text("ONLINE · Ready models", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
+                Text("Online models", style = MaterialTheme.typography.headlineMedium, color = palette.primaryText)
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = query,
@@ -114,7 +114,7 @@ fun ModelsScreen(
                 item {
                     LiquidGlassCard {
                         Text(
-                            text = "No ready models yet. Try Auto in chat or refresh Providers.",
+                            text = "Refresh Providers to load models.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.secondaryText
                         )
@@ -130,7 +130,6 @@ fun ModelsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(model.availabilityLabel(), style = MaterialTheme.typography.labelSmall, color = palette.accent)
                             Text(model.displayName + " · " + model.operation.name.lowercase().replace('_', ' '), fontWeight = FontWeight.SemiBold, color = palette.primaryText)
                             Text(
                                 text = "${model.providerId.uppercase()} • Context: ${model.contextWindow ?: "Unknown"}",

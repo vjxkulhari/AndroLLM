@@ -75,7 +75,7 @@ class AnthropicProviderAdapter @Inject constructor(
                     val obj = elem.jsonObject
                     val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
                     val displayName = obj["display_name"]?.jsonPrimitive?.content ?: id
-                    if (isNonChatOrUselessModel(id, displayName)) {
+                    if (id.isBlank()) {
                         return@mapNotNull null
                     }
                     ModelInfo(

@@ -318,9 +318,9 @@ class ImageSendTest {
             StreamEvent.Delta("Hi!"), StreamEvent.Completed(1, 1, 2))
     }
 
-    @Test fun ordinaryTextBootstrapsReadinessAndHidesItOnKeyOrEndpointChange() = runBlocking {
+    @Test fun ordinaryTextShowsCatalogImmediatelyAndRespectsFreeOnly() = runBlocking {
         textCatalog()
-        assertTrue(vm.uiState.value.availableModels.isEmpty())
+        assertEquals(1, vm.uiState.value.availableModels.size)
         vm.sendMessage("Hello")
         val ready = withTimeout(5000) {
             vm.uiState.first { !it.isStreaming && it.availableModels.size == 1 }
@@ -330,9 +330,9 @@ class ImageSendTest {
         assertEquals(listOf("CHAT"), history.value.map { it.operation })
         assertTrue(calls.isEmpty())
         current.value = listOf(credential.copy(id = "different"))
-        assertTrue(vm.uiState.value.availableModels.isEmpty())
+        assertEquals(1, vm.uiState.value.availableModels.size)
         current.value = listOf(credential.copy(customBaseUrl = "https://other.invalid/path"))
-        assertTrue(vm.uiState.value.availableModels.isEmpty())
+        assertEquals(1, vm.uiState.value.availableModels.size)
         current.value = listOf(credential)
         assertEquals(1, vm.uiState.value.availableModels.size)
         prefs.value = prefs.value.copy(freeOnlyEnabled = true)
@@ -342,15 +342,13 @@ class ImageSendTest {
         verify(exactly = 1) { adapter.streamChat(any()) }
     }
 
-    @Test fun invalidKeyInOrdinaryChatSwitchesOffOnlyTheFailingScope() = runBlocking {
+    @Test fun invalidKeyDoesNotChangeProviderSwitch() = runBlocking {
         textCatalog()
-        coEvery { providers.switchOffIfCurrent(any(), any()) } returns Unit
         every { adapter.streamChat(any()) } returns flowOf(
             StreamEvent.Error(ErrorCategory.INVALID_API_KEY, "Invalid key"))
         vm.sendMessage("Hello")
         idle()
-        val scope = accountScope(provider.id, credential.id, provider.effectiveEndpoint(credential))
-        coVerify(exactly = 1) { providers.switchOffIfCurrent(provider.id, scope) }
+        coVerify(exactly = 0) { providers.setProviderEnabled(any(), any()) }
     }
 
     @Test fun definitiveTextDenialInvalidatesImmediatelyWithoutChangingUserSettings() = runBlocking {
@@ -360,7 +358,7 @@ class ImageSendTest {
         every { adapter.streamChat(any()) } returns flowOf(
             StreamEvent.Error(ErrorCategory.MODEL_UNAVAILABLE, "Model unavailable"))
         vm.sendMessage("Again")
-        assertTrue(idle().availableModels.isEmpty())
+        assertEquals(1, idle().availableModels.size)
         assertEquals("DENIED", history.value.single().state)
         vm.sendMessage("One more")
         idle()

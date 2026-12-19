@@ -43,32 +43,6 @@ class ImageGenerationClientTest {
         return Json.parseToJsonElement(buffer.readUtf8()).jsonObject
     }
 
-    @Test fun accountChecksAreReadOnlyAndBoundToTheOfficialProvider() = runBlocking {
-        val calls = mutableListOf<String>()
-        var body = """{"data":{"limit_remaining":10,"effective_budget":{"remaining_usd":0}}}"""
-        val http = OkHttpClient.Builder().addInterceptor { chain ->
-            val req = chain.request()
-            assertEquals("GET", req.method)
-            assertEquals("Bearer $key", req.header("Authorization"))
-            calls.add(req.url.toString())
-            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("stub")
-                .body(body.toResponseBody()).build()
-        }.build()
-        val api = OpenAiCompatibleAdapter(http, Json)
-        val router = ProviderType.OPENROUTER
-        val deep = ProviderType.DEEPSEEK
-        assertNull(api.remainingBudget(router, base, key))
-        assertNull(api.remainingBudget(deep, router.defaultBaseUrl, key))
-        assertNull(api.remainingBudget(router, router.defaultBaseUrl, ""))
-        assertTrue(calls.isEmpty())
-        assertEquals(false, api.remainingBudget(router, router.defaultBaseUrl, key))
-        body = """{"is_available":true}"""
-        assertEquals(true, api.remainingBudget(deep, deep.defaultBaseUrl, key))
-        assertEquals(listOf("https://openrouter.ai/api/v1/key", "https://api.deepseek.com/user/balance"), calls)
-        body = """{"data":{"limit_remaining":null}}"""
-        assertNull(api.remainingBudget(router, router.defaultBaseUrl, key))
-    }
-
     @Test fun discoveryDistinguishesQuotaFromThrottling() = runBlocking {
         var body = "slow down"
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -267,7 +241,9 @@ class ImageGenerationClientTest {
         }.build()
         val api = OpenAiCompatibleAdapter(http, Json)
         val type = ProviderType.KILO_GATEWAY
-        val model = api.discoverModels(type.id, type.defaultBaseUrl, "").getOrThrow().single()
+        val catalog = api.discoverModels(type.id, type.defaultBaseUrl, "").getOrThrow()
+        assertEquals(5, catalog.size)
+        val model = catalog.single { it.isVerifiedFree(type) }
         assertEquals("new/text", model.id)
         assertEquals(com.modelflow.core.model.Readiness.READY, model.readiness)
         assertTrue(model.isVerifiedFree(type))
@@ -295,7 +271,9 @@ class ImageGenerationClientTest {
         }.build()
         val api = OpenAiCompatibleAdapter(http, Json)
         val type = ProviderType.OVH_AI
-        val models = api.discoverModels(type.id, type.defaultBaseUrl, "").getOrThrow()
+        val catalog = api.discoverModels(type.id, type.defaultBaseUrl, "").getOrThrow()
+        assertEquals(7, catalog.size)
+        val models = catalog.filter { it.isVerifiedFree(type) }
         assertEquals(setOf("Olala-v1.0-mini-7A1B", "future-text"), models.map { it.id }.toSet())
         assertTrue(models.all { it.readiness == com.modelflow.core.model.Readiness.READY &&
             it.isVerifiedFree(type) && !it.isVerifiedFree(type, it.zeroCostUntil) })

@@ -48,6 +48,7 @@ class ModelRouter @Inject constructor(
 
             provider.isEnabled &&
                 model.isEnabled && model.readiness.canTry &&
+                (mode != RoutingMode.FREE_ONLY || com.modelflow.core.model.ProviderModelAllowlist.isAllowed(provider.type, model.id, modelInfo = model)) &&
                 model.operation in setOf(ModelCapability.CHAT, ModelCapability.VISION) &&
                 model.isAvailable &&
                 !isExcludedSpecialModel &&

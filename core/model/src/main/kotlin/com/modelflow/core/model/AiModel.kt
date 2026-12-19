@@ -49,19 +49,10 @@ data class ModelInfo(
     val readiness: Readiness = Readiness.UNVERIFIED,
     val zeroCostUntil: Long = 0L,
     val scope: String = "",
-    val operation: ModelCapability = ModelCapability.CHAT,
-    val verifiedByUse: Boolean = false
+    val operation: ModelCapability = ModelCapability.CHAT
 ) {
     fun isVerifiedFree(providerType: ProviderType, now: Long = System.currentTimeMillis()): Boolean =
         providerType != ProviderType.CUSTOM && zeroCostUntil > now
-
-    fun availabilityLabel(): String = buildList {
-        if (isVerifiedFree(ProviderType.fromId(providerId))) add("Free")
-        if (readiness == Readiness.READY) {
-            add("Ready")
-            if (verifiedByUse) add("Verified")
-        }
-    }.joinToString(" · ")
 
     fun pricingCategory(providerType: ProviderType): ModelPricingCategory {
         if (!isAvailable) return ModelPricingCategory.UNAVAILABLE

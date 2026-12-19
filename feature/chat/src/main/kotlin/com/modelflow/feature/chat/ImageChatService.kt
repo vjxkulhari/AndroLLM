@@ -87,7 +87,10 @@ class ImageChatService @Inject constructor(
             val key = vault.getKey(credential.id) ?: throw ImageFailure(ImageProblem.KEY)
             val known = models.getModelsForProvider(provider.id).associateBy { it.id }
             val found = try {
-                client.discover(type, base, key)
+                client.discover(type, base, key).filter {
+                    com.modelflow.core.model.ProviderModelAllowlist.isAllowed(type, it.id,
+                        com.modelflow.core.model.ModelCapabilityCategory.IMAGE_GENERATION)
+                }
             } catch (e: ImageFailure) {
                 if (e.problem in setOf(ImageProblem.KEY, ImageProblem.CREDITS))
                     record(privateMode, provider.id, scope, "", e.problem, 0, e.retryMs)

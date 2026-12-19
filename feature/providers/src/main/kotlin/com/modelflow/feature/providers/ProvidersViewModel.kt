@@ -6,14 +6,12 @@ import com.modelflow.core.database.ApiCredentialDao
 import com.modelflow.core.database.ApiCredentialMetadataEntity
 import com.modelflow.core.database.ModelDao
 import com.modelflow.core.database.ModelHealth
-import com.modelflow.core.database.CATALOG_TTL
 import com.modelflow.core.database.accountScope
 import com.modelflow.core.database.effectiveEndpoint
-import com.modelflow.core.database.onlineReady
 import com.modelflow.core.model.ModelCapability
 import com.modelflow.core.model.RoutingMode
 import com.modelflow.core.model.ErrorCategory
-import com.modelflow.core.model.Readiness
+import com.modelflow.core.model.ProviderModelAllowlist
 import com.modelflow.core.network.ApiHttpException
 import com.modelflow.core.network.ImageFailure
 import com.modelflow.core.network.ImageProblem
@@ -40,8 +38,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import com.modelflow.core.network.OpenAiCompatibleAdapter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +65,7 @@ data class ProviderTestReportItem(
     val isSuccess: Boolean,
     val statusLabel: String,
     val errorDetail: String? = null,
-    val workingModels: List<String> = emptyList()
+    val configuredModels: List<String> = emptyList()
 )
 
 data class ProviderTestReport(
@@ -96,8 +92,7 @@ data class ProvidersUiState(
     val keylessProviders: List<ProviderInfo> = emptyList(),
     val credentialsByProvider: Map<String, List<ApiKeyMetadata>> = emptyMap(),
     val freeOnly: Boolean = false,
-    val modelsByProvider: Map<String, List<ModelInfo>> = emptyMap(),
-    val disabledModels: Map<String, List<ModelInfo>> = emptyMap(),
+    val modelsByProvider: Map<String, List<ProviderModelAllowlist.CardEntry>> = emptyMap(),
     val testingProviderId: String? = null,
     val testingSearchProvider: SearchProviderType? = null,
     val isTestingAll: Boolean = false,
@@ -179,7 +174,7 @@ class ProvidersViewModel @Inject constructor(
             lastSuccessfulRequestAt = entity.lastSuccessfulRequestAt
         )
         val freeOnly = settings.freeOnly
-        val ready = models.onlineReady(freeOnly)
+        val byProvider = models.groupBy { it.providerId }
         ProvidersUiState(
             providers = connectedKeyedProviders.map(::toProviderInfo),
             keylessProviders = builtInKeylessProviders.map(::toProviderInfo),
@@ -199,10 +194,20 @@ class ProvidersViewModel @Inject constructor(
                 }
             },
             freeOnly = freeOnly,
-            modelsByProvider = ready.groupBy { it.providerId },
-            disabledModels = models.filter { it.readiness == Readiness.DISABLED &&
-                (!freeOnly || it.isVerifiedFree(ProviderType.fromId(it.providerId))) }
-                .distinctBy { it.providerId to it.id }.groupBy { it.providerId },
+            modelsByProvider = providers.associate { provider ->
+                val providerModels = byProvider[provider.id].orEmpty()
+                provider.id to if (freeOnly) {
+                    ProviderModelAllowlist.managementModels(
+                        ProviderType.fromId(provider.type), providerModels)
+                } else {
+                    providerModels.map {
+                        ProviderModelAllowlist.CardEntry(
+                            name = it.displayName.ifBlank { it.id },
+                            metadata = it
+                        )
+                    }
+                }
+            },
             testingProviderId = testingId,
             testingSearchProvider = testingSearch,
             isTestingAll = testingAll,
@@ -219,8 +224,6 @@ class ProvidersViewModel @Inject constructor(
 
     private val slots = kotlinx.coroutines.sync.Semaphore(3)
     private val locks = ProviderType.entries.associate { it.id to Mutex() }
-    private val nextRefresh = mutableMapOf<String, Long>()
-    private val activeScopes = mutableMapOf<String, String>()
 
     init {
         seedDefaultProviders()
@@ -270,14 +273,6 @@ class ProvidersViewModel @Inject constructor(
                 return@launch
             }
             if (!settings.privacyModeEnabled && !settings.isOfflineMode) refreshStale()
-        }
-    }
-
-    // Called by the activity only while visible. Never delay navigation for a network request.
-    suspend fun maintainCatalog() {
-        while (true) {
-            refreshStale()
-            delay(60_000)
         }
     }
 
@@ -332,7 +327,7 @@ class ProvidersViewModel @Inject constructor(
     fun toggleProviderEnabled(providerId: String, enabled: Boolean) {
         viewModelScope.launch {
             if (enabled) {
-                providerDao.retryProvider(providerId)
+                providerDao.setProviderEnabled(providerId, true)
                 testAndDiscoverModels(providerId)
             } else providerDao.setProviderEnabled(providerId, false)
         }
@@ -370,7 +365,12 @@ class ProvidersViewModel @Inject constructor(
             previewFetch.value = PreviewModelFetchState(isFetching = true)
             val adapter = adapterRegistry.adapterFor(providerType)
             adapter.discoverModels(providerType.id, cleanBaseUrl, trimmedKey)
-                .onSuccess { models ->
+                .onSuccess { rawModels ->
+                    val models = if (uiState.value.freeOnly) {
+                        ProviderModelAllowlist.filterModels(providerType, rawModels)
+                    } else {
+                        rawModels
+                    }
                     previewFetch.value = PreviewModelFetchState(
                         isFetching = false,
                         models = models,
@@ -477,7 +477,7 @@ class ProvidersViewModel @Inject constructor(
                     isDefault = false,
                     averageLatencyMs = null,
                     usageCount = 0,
-                    isAvailable = true
+                    isAvailable = m.isAvailable
                 )
             }
         )
@@ -529,18 +529,6 @@ class ProvidersViewModel @Inject constructor(
         val base = provider.effectiveEndpoint(cred)
         val scope = runCatching { accountScope(providerId, cred?.id, base) }.getOrNull()
             ?: return report(false, "Check the HTTPS base URL")
-        val started = System.currentTimeMillis()
-        val previous = activeScopes.put(providerId, scope)
-        if (previous != null && previous != scope) nextRefresh.remove(previous)
-        if (automatic) {
-            if (previous == null && provider.lastSuccessfulRequestAt != null) {
-                health.cachedRefreshAt(scope, provider.lastSuccessfulRequestAt ?: 0L, started)?.let {
-                    nextRefresh[scope] = it
-                }
-            }
-            if ((nextRefresh[scope] ?: 0) > started) return null
-        }
-        nextRefresh[scope] = started + 60_000
         val rawKey = cred?.let { keyVault.getKey(it.id) }.orEmpty()
         if ((type.requiresApiKey || cred != null) && rawKey.isBlank())
             return report(false, "No active API key", "Enable a saved key or check the vault.")
@@ -558,15 +546,6 @@ class ProvidersViewModel @Inject constructor(
         val models = result.getOrElse { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
             val category = (error as? ApiHttpException)?.category
-            if (category in setOf(ErrorCategory.INVALID_API_KEY, ErrorCategory.INSUFFICIENT_CREDITS,
-                    ErrorCategory.RATE_LIMIT_EXCEEDED))
-                health.record(providerId, scope, "", ModelCapability.CHAT, category, 0, (error as? ApiHttpException)?.retryMs)
-            if (category == ErrorCategory.RATE_LIMIT_EXCEEDED) {
-                val retry = (error as? ApiHttpException)?.retryMs ?: 60_000L
-                nextRefresh[scope] = started + retry.coerceIn(1000L, Long.MAX_VALUE - started)
-            } else if (category == ErrorCategory.INVALID_API_KEY || category == ErrorCategory.INSUFFICIENT_CREDITS) {
-                nextRefresh[scope] = started + CATALOG_TTL
-            }
             providerDao.updateConnectionStatus(providerId, ConnectionStatus.ERROR.name,
                 provider.availableModelsCount, provider.lastSuccessfulRequestAt)
             val hint = when (category) {
@@ -576,20 +555,6 @@ class ProvidersViewModel @Inject constructor(
                 else -> "Catalog refresh failed. Check connection and endpoint."
             }
             return report(false, hint)
-        }
-        val budget = try {
-            (adapter as? OpenAiCompatibleAdapter)?.remainingBudget(type, base, rawKey)
-        } catch (_: ApiHttpException) {
-            if (!stillCurrent()) return null
-            health.record(providerId, scope, "", ModelCapability.CHAT, ErrorCategory.INVALID_API_KEY, 0)
-            nextRefresh[scope] = started + CATALOG_TTL
-            return report(false, "Check active key and permissions.")
-        }
-        if (!stillCurrent()) return null
-        if (budget != null) health.updateBudget(scope, budget)
-        if (budget == false && type == ProviderType.DEEPSEEK) {
-            health.record(providerId, scope, "", ModelCapability.CHAT, ErrorCategory.INSUFFICIENT_CREDITS, 0)
-            return report(false, "Provider off")
         }
         health.refresh(scope, models)
         saveCatalog(providerId, models)
@@ -601,31 +566,34 @@ class ProvidersViewModel @Inject constructor(
                 health.refresh(scope, outputs.map { it.asModelInfo(providerId) }, imageOnly = true)
             } catch (error: ImageFailure) {
                 // A missing image catalog must not revoke successful text use.
-                if (error.problem == ImageProblem.KEY && stillCurrent()) {
-                    health.record(providerId, scope, "", ModelCapability.IMAGE_GENERATION, ErrorCategory.INVALID_API_KEY, 0)
-                    return report(false, "Provider off")
-                }
+                if (error.problem == ImageProblem.KEY) return report(false, "Check active key and permissions.")
             }
         }
         if (!stillCurrent()) return null
         val now = System.currentTimeMillis()
-        val refreshAt = started + CATALOG_TTL - 2 * 60_000L
         if (!decisions) {
-            health.rememberSync(scope, now, refreshAt)
             providerDao.updateConnectionStatus(providerId, ConnectionStatus.CONNECTED.name, models.size, now)
             cred?.let { credentialDao.updateLastUsed(it.id, now) }
         }
-        nextRefresh[scope] = refreshAt
         if (automatic) return null
-        val ready = health.catalog.first().onlineReady(prefs.freeOnly)
-            .filter { it.scope == scope }.map { it.displayName + " · " + it.operation.label() }
-        val status = when {
-            budget == false -> "Spending limit reached · Only verified free models eligible"
-            decisions -> "Decision service · " + ready.size + " ready"
-            ready.isEmpty() -> "Catalog synced"
-            else -> "Catalog synced · " + ready.size + " ready"
+        val freeOnly = settingsDataStore.settingsFlow.first().freeOnly
+        val configured = if (freeOnly) {
+            ProviderModelAllowlist.managementModels(type,
+                health.catalog.first().filter { it.providerId == providerId && it.scope == scope })
+        } else {
+            health.catalog.first()
+                .filter { it.providerId == providerId && it.scope == scope }
+                .map {
+                    ProviderModelAllowlist.CardEntry(
+                        name = it.displayName.ifBlank { it.id },
+                        metadata = it
+                    )
+                }
         }
-        return report(true, status, ready = ready)
+        val label = if (decisions) "Decision service" else "Catalog synced"
+        val countSuffix = if (freeOnly) " configured models" else " models"
+        return report(true, label + " · " + configured.size + countSuffix,
+            ready = configured.map { it.name })
     }
 
     fun testAndDiscoverModels(providerId: String) {
